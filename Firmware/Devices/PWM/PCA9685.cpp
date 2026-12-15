@@ -133,7 +133,7 @@ void PCA9685::Configure(JSONParser &json)
                 char jsonLocus[32];
                 snprintf(jsonLocus, _countof(jsonLocus), "pca9685[%d].oe", index);
                 oePort.reset(OutputManager::ParseDevice(
-                    jsonLocus, Format("PCA9685[%d] (/OE)", index), json, oeVal, false, true));
+                    jsonLocus, -1, Format("PCA9685[%d] (/OE)", index), json, oeVal, false, true));
 
                 // abort on failure
                 if (oePort == nullptr)

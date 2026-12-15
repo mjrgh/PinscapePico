@@ -79,6 +79,8 @@
 #define IDB_LEDWIZWAVEICONS             167
 #define IDB_PNG1                        168
 #define IDB_ONOFF                       168
+#define IDR_MENU1                       169
+#define ID_DROPLIST_MXTESTMODE          169
 #define IDC_TXT_SAVEQUERY               1001
 #define IDC_ERROR_ICON                  1002
 #define IDC_TXT_SAVEQUERY2              1002
@@ -279,13 +281,17 @@
 #define ID_DEVICE_I2CBUSSCAN40177       40177
 #define ID_DEVICE_I2CBUSSCAN40178       40178
 #define ID_DEVICEOVERVIEWCONTEXTMENU_I2CBUSSCAN 40179
+#define ID_MXTESTMODE_ALLLEDSON         40180
+#define ID_MXTESTMODE_PULSATE           40181
+#define ID_MXTESTMODE_SCAN              40182
+#define ID_MXTESTMODE_ALL               40183
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        169
-#define _APS_NEXT_COMMAND_VALUE         40180
+#define _APS_NEXT_RESOURCE_VALUE        170
+#define _APS_NEXT_COMMAND_VALUE         40184
 #define _APS_NEXT_CONTROL_VALUE         1046
 #define _APS_NEXT_SYMED_VALUE           801
 #endif

@@ -16,6 +16,20 @@
 .define public T2 3
 .define public T3 4
 
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;
+; Single-channel version.  This PIO program sends WS2812 bits to a single
+; strip via a single GPIO pin.  The PIO input (TX FIFO) is prepared in the
+; native WS2812 bit format, with each DWORD giving the G-R-B bytes for one
+; LED, left-justified in the 32-bit field.  The first DWORD is the G-R-B data
+; for the first LED on the strip.  For an RGBW strip, format the DWORDs as
+; G-R-B-W.
+;
+; This program requires one PIO SM per WS2812 chain.  The parallel version
+; below addresses multiple WS2812 chains with a single PIO SM, but requires
+; significantly more CPU work to format the TX FIFO input.
+;
+
 .wrap_target
 bitloop:
     out x, 1       side 0 [T3 - 1] ; Side-set still takes place when instruction stalls
@@ -39,10 +53,16 @@ static inline void ws2812_program_init(PIO pio, uint sm, uint offset, uint pin, 
     pio_sm_config c = ws2812_program_get_default_config(offset);
     sm_config_set_sideset_pins(&c, pin);
 
-    // set the output shifter: 32 bits for RGBW, 24 bits for RGB
+    // We only need the TX FIFO, so join both to double the TX buffer.
+    // This lets us forgo DMA for strips up to 8 LEDs, since we can
+    // write a full refresh to the FIFO directly from the main thread
+    // without blocking.
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    // set the output shifter: left shifts, autopull, 32/24 bits for RGBW/RGB
     sm_config_set_out_shift(&c, false, true, rgbw ? 32 : 24);
 
-    // set the clock divider for the desired data frequency
+    // set the clock divider for the desired bit rate
     int cycles_per_bit = ws2812_T1 + ws2812_T2 + ws2812_T3;
     float div = clock_get_hz(clk_sys) / (freq * cycles_per_bit);
     sm_config_set_clkdiv(&c, div);
@@ -52,3 +72,73 @@ static inline void ws2812_program_init(PIO pio, uint sm, uint offset, uint pin, 
     pio_sm_set_enabled(pio, sm, true);
 }
 %}
+
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;
+; Parallel version.  This version clocks out bits in parallel to one or more
+; WS2812 strips connected to a consecutive set of GPIO pins.  Each DWORD of
+; PIO input consists of one bit per LED strip, packed with the bits in order
+; of the outputs, with the first GPIO output in the LSB:
+;
+;   bit 31............................0
+;   GPIO xxxxxxxxxxxxxxxxxxxxxxxxxxDCBA
+;
+; where A is the bit for GPIOn, B is the bit for GPIO(n+1), etc.  The DWORDs
+; are arrayed in WS2812 protocol order, G-R-B, high bit first.  So the first
+; DWORD gives the high bit of the "G" element for each LED, the 24th DWORD
+; is the low bit of the "B" element.  The first 24 DWORDs are the bits for
+; the first LED on each chain, the next 24 DWORDs are the bits for the second
+; LED on each chain, and so on.  The number of DWORDs equals 24*N[max], where
+; N[max] is the number of LEDs on the longest strip.
+;
+; The parallel setup requires the Pico to prepare the output in the format
+; above, which is fairly CPU intensive.  The single-strip program is more
+; efficient in terms of CPU, but it uses one PIO SM per LED strip, whereas
+; the parallel version only needs one SM for up to 26 strips (the limit is
+; the number of exposed Pico GPIO pins) 
+;
+
+.program ws2812_parallel
+
+.define public T1 3
+.define public T2 3
+.define public T3 4
+
+.wrap_target
+    out x, 32
+    mov pins, !null [T1-1]
+    mov pins, x     [T2-1]
+    mov pins, null  [T3-2]
+.wrap
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+static inline void ws2812_parallel_program_init(PIO pio, uint sm, uint offset, uint pin_base, uint pin_count, float freq) 
+{
+    // initialize the DIN GPIO pins as outputs
+    for (uint i = pin_base ; i < pin_base + pin_count ; i++) pio_gpio_init(pio, i);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_base, pin_count, true);
+
+    // set output shifter: right shifts (LSB first), autopull, 32 bits
+    pio_sm_config c = ws2812_parallel_program_get_default_config(offset);
+    sm_config_set_out_shift(&c, true, true, 32);
+
+    // set the DIN pins as PIO OUT pins
+    sm_config_set_out_pins(&c, pin_base, pin_count);
+
+    // we only use the TX FIFO, so join the FIFOs to maximize TX depth
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    // set the clock divider for the desired bit rate
+    int cycles_per_bit = ws2812_parallel_T1 + ws2812_parallel_T2 + ws2812_parallel_T3;
+    float div = clock_get_hz(clk_sys) / (freq * cycles_per_bit);
+    sm_config_set_clkdiv(&c, div);
+
+    // apply the configuration and start the state machine running
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_set_enabled(pio, sm, true);
+}
+%}
+

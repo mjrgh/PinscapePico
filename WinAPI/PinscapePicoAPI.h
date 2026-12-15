@@ -206,6 +206,16 @@ namespace PinscapePico
 		// sequentially higher numbered units as needed.
 		int ledWizUnitMask = 0;
 
+		// DOF MX Unit Number.  If MX ports are configured on the
+		// device, this is the unit number that will be assigned to
+		// the DOF virtual WS2812 LED Strip controller representing
+		// this Pinscape Pico unit.  DOF reserves the unit number
+		// range 30-39 for WS2812 controllers, so this should always
+		// be in that set.  This is 0 if no MX ports are configured,
+		// or -1 if the struct hasn't been filled in from device
+		// data.
+		int dofMXUnitNum = -1;
+
 		// XInput interface Player Number.  This is the player index
 		// assigned by the host to the Pinscape device's virtual XBox
 		// controller interface.  If the device isn't configured to
@@ -247,6 +257,211 @@ namespace PinscapePico
 		// human-friendly display format.  This reformats the
 		// name to make it friendlier for display.
 		std::string FriendlyBoardName() const;
+	};
+
+	// MX port configuration.  A Pinscape MX port corresponds
+	// directly to a DOF MX port, which addresses an entire
+	// WS2812 light strip collectively as a single DOF port.
+	// Pinscape lets the user store all of the LED layout
+	// information on the Pico; DOF queries this from Pinscape
+	// at the start of each DOF session, allowing automatic
+	// DOF-side configuration without the need for the user to
+	// edit any DOF XML files.  
+	struct MXPortConfig
+	{
+		// MX port index.  This is the index of the port in the
+		// collection of MX ports stored on the device, starting
+		// at 0.  This is NOT a DOF port number.  It's purely
+		// for identifying the elements of the device's MX port
+		// list.
+		int index = -1;
+
+		// DOF LedWiz Equivalent association type.  Abstractly,
+		// this tells DOF which device this port is bound to:
+		// the main Pinscape Pico device, or an imaginary WS2811
+		// controller that also happens to be implemented by
+		// the same Pico.  Concretely, it simply tells DOF
+		// which "directoutputconfigXX.ini" file to bind to the
+		// port.  For the main Pinscape Pico interface, the XX
+		// is the Pinscape Pico LedWiz-Equivalent unit number,
+		// in the range 120-135 (corresponding to Pinscape Unit
+		// Numbers 1-16).  For the WS2811 interface, XX is the
+		// IDReport::dofMXUnitNum value from the device ID
+		// report.
+		//
+		// The virtual WS2811 controller, if present, is NOT
+		// a separate USB interface.  It's purely contained
+		// within DOF; it's just an extra object that the
+		// Pinscape Pico DOF driver creates to represent the
+		// MX port collection.  And it's only exposed as a
+		// separate LedWiz Equivalent object to satisfy user
+		// expectations that MX ports are always bound to
+		// controllers of type "WS2811" in the DOF Config
+		// Tool setup.  The Pinscape DOF code can just as
+		// well expose the ports through the main Pinscape
+		// Pico interface.  Some users might find it more
+		// trouble to set up a separate WS2811 controller,
+		// while others might find it confusing to mix MX
+		// ports and regular ports on the main Pinscape
+		// device interface.  So we leave it up to the user.
+		// Each port can be designated for either interface,
+		// so this information is part of the port
+		// configuration data.
+		enum class LedWizEquivType
+		{
+			Invalid = 0,
+			Pinscape = 1,		// Main Pinscape Pico device
+			WS2811 = 2,			// Virtual WS2811 Controller device
+		};
+		LedWizEquivType ledWizEquiv = LedWizEquivType::Invalid;
+
+		// DOF port number.  This is the nominal DOF port
+		// number, starting at 1, where the MX port is bound.
+		// This is within the interface given by ledWizEquiv.
+		// In the directoutputconfigXX.ini files, this is the
+		// column number of the table configuration rule that
+		// DOF binds to the port.
+		int dofPort = 0;
+
+		// RGB data format.  This specifies the byte ordering
+		// of the port's RGB data.  The host MUST use this
+		// ordering in the SET MX PORTS command (which updates
+		// the color setting on one or more LED strip ports).
+		// This is typically set to the native byte ordering
+		// of the underlying LEDs, which is GRB for standard
+		// WS2812 light strips.  Pinscape requires the host to
+		// use a format of Pinscape's choosing for the sake of
+		// efficiency on the device side, so that the Pinscape
+		// firmware program doesn't have to reorder bytes
+		// between the host's preferred color format and the
+		// native device format.  Since DOF is the primary
+		// target client, and since DOF itself is already
+		// designed to conform to the native device format,
+		// we considered this requirement to impose no extra
+		// cost on the host, so we take advantage of it for
+		// the modest efficiency gain on the device side.
+		enum class RGBFormat
+		{
+			Invalid = 0,
+			RGB = 1,
+			RBG = 2,
+			GRB = 3,
+			GBR = 4,
+			BRG = 5,
+			BGR = 6,
+		};
+		RGBFormat rgbFormat = RGBFormat::Invalid;
+
+		// Width and height of the LED matrix, in pixels (LEDs).
+		// Dof MX grids are rectangular, so the total number of
+		// LEDs equals width*height.
+		int width = 0;
+		int height = 0;
+
+		// Arrangement (grid pixel ordering).  At the protocol
+		// level (SET MX PORTS), the LED pixels are addressed
+		// as a simple linear array, reflecting that the typical
+		// (and currently only) physical implementation uses
+		// WS2812 LED strips, which likewise appear as linear
+		// arrays at the logic level.  At an MX effects level,
+		// though, DOF conceives of this logically linear LED
+		// array being physically chopped up into segments and
+		// arranged into a rectangular grid.  DOF rasterizes
+		// 2D graphics onto this grid to generate its effects.
+		// The Arrangement code specifies how the linear array
+		// maps to rows and columns of the rectangular grid.
+		//
+		// To interpret the Arrangement code, think of the
+		// first LED in the linear array as being placed at
+		// the starting point implied by the arrangement, then
+		// work across the first row (for LeftRightXxx and
+		// RightLeftXxx codes) or column (for TopDownXxx and
+		// BottomUpXxx codes), assigning each subsequent LED
+		// in the linear array to the next slot.  At the end
+		// of the first row or column, move to the next and
+		// continue.  The "Alternate" codes mean that the
+		// rows or columns alternate directions: so
+		// LeftRightAlternateXxx means that the first row
+		// is left to right, the second is right to left,
+		// the third is left to right again, etc.  This is
+		// useful when constructing grids out of WS2812-type
+		// strips because it lets you minimize wire lengths
+		// connecting adjacent rows by placing the DIN of
+		// each row on the same side of the grid as the
+		// DOUT of the prior row.
+		enum class Arrangement
+		{
+			Invalid = 0,
+			LeftRightTopDown = 1,
+			LeftRightBottomUp = 2,
+			RightLeftTopDown = 3,
+			RightLeftBottomUp = 4,
+			TopDownLeftRight = 5,
+			TopDownRightLeft = 6,
+			BottomUpLeftRight = 7,
+			BottomUpRightLeft = 8,
+			LeftRightAlternateTopDown = 9,
+			LeftRightAlternateBottomUp = 10,
+			RightLeftAlternateTopDown = 11,
+			RightLeftAlternateBottomUp = 12,
+			TopDownAlternateLeftRight = 13,
+			TopDownAlternateRightLeft = 14,
+			BottomUpAlternateLeftRight = 15,
+			BottomUpAlternateRightLeft = 16,
+		};
+		Arrangement arrangement = Arrangement::Invalid;
+
+		// Refresh time in milliseconds.  This indicates the
+		// typical time between physical LED updates on the
+		// Pico.  The host can use this as desired to throttle
+		// the rate at which it sends USB updates to the Pico.
+		// This is purely advisory; it's harmless for the host
+		// to send updates at faster or slower rates.  This is
+		// provided simply to help the host optimize its own
+		// resource usage by pacing USB updates according to
+		// how often the physical LEDs are updated.
+		int refreshTime = 0;
+
+		// Brightness adjustment, as a percentage, 0 to 100.
+		// This is a global attenuation setting that the 
+		// should apply to all LEDs on this port.  This is
+		// another small bit of work (like color channel byte
+		// order) that we offload to the host simply because
+		// DOF has built-in code to handle it, and it slightly
+		// improves efficiency on the Pico to handle it on the
+		// host.  The point of the brightness adjustment is
+		// simply to let the user correct for overly bright
+		// LED arrays; many users prefer high-density WS2812
+		// strips for the sake of fine pixel pitch, but don't
+		// want the extreme brightness that so many LEDs
+		// produce.
+		int brightness = 100;
+
+		// Fading curve.  This selects one of the built-in
+		// DOF fading curves, OR a user-defined curve.
+		//
+		// User-defined curves are in the numeric range
+		// 128-255.  The Pico assigns these numbers
+		// sequentially from 128 at Pico reboot, so they're
+		// stable between Pico reboots, but they have no
+		// permanent meaning.
+		enum class FadingCurve
+		{
+			Invalid = 0,
+			Linear = 1,
+			Linear0To224 = 2,
+			Linear0To192 = 3,
+			Linear0To160 = 4,
+			Linear0To128 = 5,
+			Linear0To96 = 6,
+			Linear0To64 = 7,
+			Linear0To32 = 8,
+			Linear0To16 = 9,
+			InvertedLinear = 10,
+			SwissLizardLedCurve = 11,
+			UserDefinedFirst = 128,
+		};
+		FadingCurve fadingCurve = FadingCurve::Invalid;
 	};
 
 	// Vendor Interface descriptor object.  The device enumerator returns a 

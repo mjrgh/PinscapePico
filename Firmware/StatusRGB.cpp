@@ -140,7 +140,8 @@ void StatusRGB::ConfigureInternal(JSONParser &json)
         }
 
         // get the active high/low setting; default is active low
-        std::string activeStr = val->Get("active")->String("low");
+        const auto *activeVal = val->Get("active");
+        std::string activeStr = activeVal->String("low");
         if (activeStr != "high" && activeStr != "low" && activeStr != "")
         {
             Log(LOG_ERROR, "rgbStatusLed.active: invalid value \"%s\", expected \"high\" or \"low\"; "
@@ -148,13 +149,13 @@ void StatusRGB::ConfigureInternal(JSONParser &json)
         }
 
         // get the output color channel assignments
-        auto InitChannel = [&json, val, &activeStr](
+        auto InitChannel = [&json, val, &activeVal, &activeStr](
             std::unique_ptr<OutputManager::Device> &dev, const char *jsonLocus, const char *name, const char *chKey)
         {
             // Parse the channel's output device descriptor.  Allow plain GPIO
             // port number assignments, as well as full device descriptors.
             auto *chVal = val->Get(chKey);
-            dev.reset(OutputManager::ParseDevice(jsonLocus, name, json, chVal, false, true));
+            dev.reset(OutputManager::ParseDevice(jsonLocus, -1, name, json, chVal, false, true));
 
             // if no channel was configured, use a null device
             if (dev == nullptr)
@@ -180,8 +181,13 @@ void StatusRGB::ConfigureInternal(JSONParser &json)
             }
 
             // If it's a plain GPIO port number, set max drive strength
-            // and polarity.  For other device types, all port options
-            // are set via the output manager device spec syntax.
+            // and polarity.
+            //
+            // For outputs specified with a full device spec, set the
+            // active high/low polarity to the "active:" setting if
+            // defined, otherwise use the "inverted:" setting in the
+            // device spec.  Flag an error if "active:" and "inverted:"
+            // are both set and conflict with one another.
             if (chVal->IsNumber())
             {
                 // set 12mA drive strength, to drive a small LED
@@ -190,6 +196,39 @@ void StatusRGB::ConfigureInternal(JSONParser &json)
                 // set the channel polarity according to the 'active:xxx' setting
                 if (activeStr == "low")
                     dev->inverted = true;
+            }
+            else if (chVal->IsObject() && !activeVal->IsUndefined())
+            {
+                // "active:" is explicitly set to something other than
+                // "per-device", so set the device's "inverted" status to match
+                // the explicit setting.  But first, check for a conflict
+                // between the device-level "inverted:" setting and the global
+                // "active:" setting; if they're in conflict, flag an error,
+                // and leave the device-specific "inverted" setting in place.
+                const auto *inv = chVal->Get("inverted");
+                if (!inv->IsUndefined())
+                {
+                    // The channel defines an explicit setting, so that
+                    // takes precedence over the "global" setting in
+                    // "active".  If the two are in conflict, flag an
+                    // error.
+                    if ((inv->IsTruthy() && activeStr != "low")
+                        || (inv->IsFalsy() && activeStr == "low"))
+                    {
+                        const char *invStr = inv->IsTruthy() ? "true" : "false";
+                        Log(LOG_ERROR, "RGB Status LED: %s channel device spec explicitly "
+                            "sets 'inverted: %s', which conflicts with 'active: \"%s\"'; the "
+                            "device spec ('inverted: %s') will be used\n",
+                            chKey, invStr, activeStr.c_str(), invStr);
+                    }
+                }
+                else
+                {
+                    // the channel doesn't define an explicit setting, so
+                    // if a global "active: low" is set, apply that
+                    if (activeStr == "low")
+                        dev->inverted = true;
+                }
             }
         };
         InitChannel(outR, "rgbStatusLight.red", "RGB Status (Red)", "red");

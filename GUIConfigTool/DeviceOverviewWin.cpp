@@ -301,6 +301,13 @@ void DeviceOverviewWin::PaintOffScreen(HDC hdc0)
         };
         y += hdc.DrawText(x, y, 1, mainFont, HRGB(0x000000), "Pinscape Vendor Interface: Configured (always present)").cy;
         ShowUSB("Pinscape Feedback Controller", usbIfcs.F_FEEDBACK_CONF, 0);
+        if (devID.dofMXUnitNum >= 30 && devID.dofMXUnitNum <= 39)
+            y += hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x000000), "DOF MX Controller: DOF Config Tool WS2811 #%d (directoutputconfig%d.ini)", 
+                devID.dofMXUnitNum - 29, devID.dofMXUnitNum).cy;
+        else if (devID.dofMXUnitNum > 0)
+            y += hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x000000), "DOF MX Controller: directoutputconfig#%d.ini", devID.dofMXUnitNum).cy;
+        else
+            y += hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x000000), "DOF MX Controller: Not Configured").cy;
         ShowUSB("LedWiz Protocol Emulation", usbIfcs.F_LEDWIZ_CONF, 0);
         ShowUSB("Virtual COM port (CDC)", usbIfcs.F_CDC_CONF, 0, [this, y, &hdc](int x) {
             hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x000000), ", %" _TSFMT, cdcPortName.c_str());

@@ -201,6 +201,9 @@ Pico price point.  Add more PWM ports to your system, 24
 at a time, without any SMD soldering.  
 Details: [Data Sheet](http://mjrnet.org/pinscape/PWMWorker/DataSheet/PWMWorkerDataSheet.htm); [Project subtree](PWMWorker).
 
+* WS2812 addressable light strip support, with plug-and-play DOF MX integration
+(New in version 1.0.4, and requires a DOF update; see <a href="Notes/DOF-MX-Soupport.md">DOF MX Support</a>)
+
 * Support for button inputs directly through Pico GPIO ports, as well as through
 74HC165 shift registers and PCA9555 GPIO expanders
 
@@ -284,21 +287,6 @@ Pinscape duties *plus* these other tasks.  Fortunately, all of these
 functions are already covered by other open-source projects that run
 on similarly inexpensive hardware, so leaving them out of Pinscape
 shouldn't be an obstacle to including them in a DIY pin cab.
-
-* **Limited smart LED strip support:**  Pinscape has basic support
-for WS2812 "smart" LED strips, but it's not designed as a replacement
-for a dedicated WS2812 controller.  Pinscape's DOF connection uses
-a USB HID protocol, which has a relatively slow data rate that limits
-the number of LEDs that a Pinscape unit can handle before animation
-rates start slowing down too much.  There's no hard limit, but the
-practical limit is probably around 100 LEDs.  So you can use Pinscape
-Pico as a WS2812 controller for a modest LED array, but if you want
-a really big LED array, you're better off with one of the dedicated
-WS2812 controllers.  There are several open-source WS2812 projects
-specifically designed for use in virtual pin cabs - and those will
-work alongside Pinscape, so you can use Pinscape for the things it's
-good at, and let a more purpose-built controller handle the big
-LED arrays.
 
 * **No Dot-Matrix Displays (DMDs):** Pinscape doesn't have any support
 for the 128x32 dot-matrix display panels found in 1990s pinball machines,

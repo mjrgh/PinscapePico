@@ -57,6 +57,7 @@
 #include "Devices/PWM/PCA9685.h"
 #include "Devices/PWM/PWMWorker.h"
 #include "Devices/ShiftReg/74HC595.h"
+#include "MX.h"
 
 // port storage
 std::list<OutputManager::Port> OutputManager::portList;
@@ -142,6 +143,7 @@ void OutputManager::SetLedWizPBA(int portNum, uint8_t profile)
 //     timeLimit: <milliseconds>,    // Flipper Logic limit time for high-level activation
 //     powerLimit: <number>,         // Flipper Logic power limit (0..255) after time limit expires
 //     coolingTime: <milliseconds>,  // Flipper Logic cooling-off period (minimum time between consecutive high-power activations)
+//     mx: {  },                     // MX output port configuration; see below
 //     source: <string>,             // data source; see below
 //   },
 //
@@ -208,8 +210,25 @@ void OutputManager::SetLedWizPBA(int portNum, uint8_t profile)
 //     
 //   type: "virtual",                 // generic virtual output with no physical device; lets the host send data to port for use by other subsystems
 //
+//
+// MX PORTS
+// A port can be configured as a DOF MX port instead of a regular
+// device port, by specifying an mx: { } object, using the same format
+// as mx.outputs.  An MX designation is mutually exclusive with most
+// of the other port properties.
+//
+// DOF treats an MX device as a block of three consecutive output port
+// numbers, with only the first of the tree actually used.  The other
+// two are inaccessible from DOF.  There's no technical reason for this,
+// but DOF enforces it structurally in its table config reader.
+// Pinscape doesn't care if the next two ports are populated with other
+// devices, since the user might wish to access them from a client other
+// than DOF that doesn't have the same restriction, but DOF won't be
+// able to access them.  Assuming DOF access is desired, the next two
+// ports after an MX port should be set as type:"virtual" outputs.
+//
+//
 // SOURCE
-
 // Each port has an optional virtual data source.  The default, if no
 // 'source' property is present, is that the host PC controls the the
 // port through the USB connection, using DOF and other feedback-aware
@@ -335,14 +354,19 @@ void OutputManager::Configure(JSONParser &json)
         snprintf(jsonLocus, sizeof(jsonLocus), "outputs[%d]", index);
         auto *nameVal = value->Get("name");
         auto *devSpec = value->Get("device");
-        auto *devType = devSpec->Get("type");
         const char *pinoutLabel = nameVal->IsUndefined() ?
             Format("Output #%d", index + 1) :
             Format("Output #%d (%s)", index + 1, nameVal->String().c_str());
 
-        // Parse the device type.  Use PWM mode by default for devices that
-        // can operate in digital or PWM mode.
-        Device *device = ParseDevice(jsonLocus, pinoutLabel, json, devSpec, true, false);
+        // Parse the device configuration.  The nominal DOF port number
+        // is the array index plus 1, since DOF numbering starts at port
+        // #1.  Use PWM by default for devices where PWM is optional.
+        //
+        // If the entire outputs[] element is null, skip the .device
+        // parsing and use a null device.
+        Device *device = nullptr;
+        if (!value->IsNull())
+            device = ParseDevice(jsonLocus, index + 1, pinoutLabel, json, devSpec, true, false);
 
         // If we didn't manage to create a device, create a null device
         // as a placeholder.  This lets us still create a working port
@@ -374,7 +398,7 @@ void OutputManager::Configure(JSONParser &json)
 
             // warn if there aren't any share groups
             if (port.shareGroups.size() == 0)
-                Log(LOG_WARNING, "Output[%d]: no groups listed in 'shareGroup' property\n", index + 1);
+                Log(LOG_WARNING, "outputs[%d]: no groups listed in 'shareGroup' property\n", index);
         }
 
         // check for a port name
@@ -395,11 +419,12 @@ void OutputManager::Configure(JSONParser &json)
 
         // log the settings
         char fullNameBuf[64];
-        Log(LOG_CONFIG, "Output[%d]: device %s, %s%stime limit %u, reduced power %d, cooling %d\n",
-            index + 1, device->FullName(fullNameBuf, sizeof(fullNameBuf)),
+        Log(LOG_CONFIG, "outputs[%d]: DOF port #%d, device %s, %s%stime limit %u, reduced power %d, cooling %d\n",
+            index, index + 1, device->FullName(fullNameBuf, sizeof(fullNameBuf)),
             port.device->gamma ? "gamma on, " : "", port.device->inverted ? "inverted, " : "",
             port.flipperLogic.dtHighPowerMax, port.flipperLogic.reducedPowerLevel, port.flipperLogic.dtCooling);
     });
+        
 
     // Second pass: parse 'source' definitions.  We do this as a second
     // pass because one port's source string can reference other ports.
@@ -539,13 +564,17 @@ void OutputManager::Configure(JSONParser &json)
 
 // parse an output port device definition
 OutputManager::Device *OutputManager::ParseDevice(
-    const char *jsonLocus, const char *pinoutLabel,
+    const char *jsonLocus, int dofPortNum, const char *pinoutLabel,
     JSONParser &json, const JSONParser::Value *devSpec,
     bool pwmDefault, bool allowBareGPIO)
 {
     // check for a bare GPIO number, if allowed
     if (allowBareGPIO && devSpec->IsNumber())
         return CreateGPIODev(jsonLocus, pinoutLabel, devSpec->Int(-1), pwmDefault, -1, -1);
+
+    // if the device spec is null, it specifies a null (virtual) device
+    if (devSpec->IsNull())
+        return new NullDev();
 
     // no device yet
     Device *device = nullptr;
@@ -847,7 +876,27 @@ OutputManager::Device *OutputManager::ParseDevice(
                 pulseVal->Get("tOff")->Int(0) * 1000UL);
         }
     }
-    else if (*devType == "virtual")
+    else if (*devType == "mx")
+    {
+        // MX port - this requires a DOF port number (it's not compatible with
+        // internal devices that aren't exposed to DOF)
+        if (dofPortNum > 0)
+        {
+            // Configure it in the MX subsystem
+            char mxLocus[40];
+            snprintf(mxLocus, sizeof(mxLocus), "%s MX device", jsonLocus);
+            if (int mxIndex = DOFMX::ConfigurePort(jsonLocus, devSpec, DOFMX::Port::DOFIfc::Main, dofPortNum); mxIndex >= 0)
+            {
+                // for the scalar device object, create a dummy MX device
+                device = new MXDev(mxIndex);
+            }
+        }
+        else
+        {
+            Log(LOG_ERROR, "%s: MX devices can only be configured on DOF ports (in the main outputs[] section)\n", jsonLocus);
+        }
+    }
+    else if (*devType == "virtual" || *devType == "null")
     {
         // virtual port with no physical device attached - use a null device
         device = new NullDev();
@@ -954,8 +1003,12 @@ void OutputManager::Task()
 // Set all port levels to fully OFF (logical PWM level 0)
 void OutputManager::AllOff()
 {
+    // turn off all regular Output Manager ports
     for (auto &port : portList)
         port.SetDOFLevel(0);
+
+    // turn off all MX ports on the main Pinscape Pico interface
+    dofmx.AllOff(DOFMX::Port::DOFIfc::Main);
 }
 
 // Enable/disable physical outputs across all peripherals.  This asserts
@@ -1940,7 +1993,26 @@ const float* const OutputManager::Device::conv_tables_float[] = {
 void OutputManager::NullDev::Populate(PinscapePico::OutputPortDesc *desc) const
 {
     desc->devType = PinscapePico::OutputPortDesc::DEV_VIRTUAL;
+    desc->devPort = 0;
 }
+
+// --------------------------------------------------------------------------
+//
+// MX port placeholder device
+//
+
+const char *OutputManager::MXDev::FullName(char *buf, size_t buflen) const
+{
+    snprintf(buf, buflen, "MX");
+    return buf;
+}
+
+void OutputManager::MXDev::Populate(PinscapePico::OutputPortDesc *desc) const
+{
+    desc->devType = PinscapePico::OutputPortDesc::DEV_MX;
+    desc->devId = mxConfigIndex;
+}
+
 
 // --------------------------------------------------------------------------
 //
@@ -2374,7 +2446,7 @@ uint8_t OutputManager::WS2812Dev::Get() const
 void OutputManager::WS2812Dev::SetDevicePortLevel(int configIndex, int port, int pwmLevel)
 {
     if (auto *strip = WS2812::GetStrip(configIndex) ; strip != nullptr)
-        strip->SetDOF(port, pwmLevel);
+        strip->SetDevicePortLevel(port, pwmLevel);
 }
 
 // populate a vendor interface port descriptor's device information

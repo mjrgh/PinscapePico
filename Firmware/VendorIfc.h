@@ -1,5 +1,5 @@
 // Pinscape Pico - USB Vendor Interface operations
-// Copyright 2024, 2025 Michael J Roberts / BSD-3-Clause license / NO WARRANTY
+// Copyright 2024, 2026 Michael J Roberts / BSD-3-Clause license / NO WARRANTY
 //
 // This class handles operations for our USB Vendor Interface, which
 // provides configuration and control functions.  Applications on the
@@ -111,6 +111,18 @@ public:
     // to signal the polling loop that it should continue polling for new
     // input on our endpoint for a few milliseconds, because a clock query
     // command is expected immediately.
+    //
+    // IMPORTANT: Use this ONLY for tasks that require precise CLOCK synchronization
+    // with the host, and where the host will send the expected next packet IMMEDIATELY.
+    // Polling mode blocks the main thread until the expected packet arrives (or the
+    // timeout occurs), which is absolutely forbidden in all situations, except for the
+    // very special device-host clock synchronization process this was designed for.  If
+    // you're just waiting for an ordinary multi-part message to arrive, let the main
+    // loop keep running, such that it calls YOU with updates; keep track of the
+    // progress of the multi-part process with a state machine.  Never block the main
+    // loop just because you're waiting for something from the host; that's just lazy,
+    // and will create unpredictable latency in other jobs that the main loop is
+    // working on.
     bool enterPollingMode = false;
 
     // execute polling mode

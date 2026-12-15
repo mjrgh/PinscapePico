@@ -10,6 +10,8 @@
 #include <vector>
 #include <Windows.h>
 #include <windowsx.h>
+#include <Uxtheme.h>
+#include <vssym32.h>
 #include <gdiplus.h>
 #include <atlbase.h>
 #include "WinUtil.h"
@@ -202,3 +204,54 @@ int HDCHelper::VCenterText(const RECT &rc, HFONT hfont)
 	return (rc.top + rc.bottom - szTxt.cy)/2;
 }
 
+// -----------------------------------------------------------------------
+//
+// Combo box theme
+//
+
+void ComboBoxTheme::Open(HWND hwnd)
+{
+	// Open the modern Common File Dialog ComboBox theme.  Note that
+	// the older L"COMBOBOX" theme uses the wrong size metrics for
+	// the arrow parts, so it's important to use the CFD:: version.
+	hTheme = OpenThemeData(hwnd, L"CFD::ComboBox");
+
+	// Get the arrow button size.  It SEEMS like the right way to
+	// do this would be GetThemePartSize(), but that only returns
+	// the size of the glyph.  GetThemeMargins() would be the next
+	// best way, but even that is reportedly unpredictable across
+	// Windows builds.  The best way seems to be to use the global
+	// metrics for scrollbar width, since that's apparently the
+	// size the system combo box class actually uses for its own
+	// internal layout calculations.  This is definitely not a
+	// pleasing or elegant solution, but the inelegance is on
+	// Microsoft's end, since THEY apparently chose to ignore
+	// the theme metrics they went to so much trouble to define,
+	// and code to the global metrics instead.
+	dropButtonWidth = GetSystemMetrics(SM_CXVSCROLL);
+
+	// get the height from the theme metrics
+	SIZE sz{ 0, 0 };
+	WindowDC dc(hwnd);
+	if (SUCCEEDED(GetThemePartSize(hTheme, dc, CP_DROPDOWNBUTTON,
+		CBXS_NORMAL, NULL, TS_TRUE, &sz)))
+		dropButtonHeight = sz.cy;
+	else
+		dropButtonHeight = 21;
+}
+
+void ComboBoxTheme::DrawBorder(HDC hdc, const RECT *rc, bool enabled, bool focus, bool hot)
+{
+	DrawThemeBackground(hTheme, hdc, CP_BORDER,
+		!enabled ? CBB_DISABLED : hot ? CBB_HOT : focus ? CBB_FOCUSED : CBB_NORMAL,
+		rc, rc);
+}
+
+void ComboBoxTheme::DrawArrow(HDC hdc, const RECT *rc, bool enabled, bool pressed, bool hot)
+{
+	RECT rcArrow = *rc;
+	rcArrow.left = rc->right - dropButtonWidth;
+	DrawThemeBackground(hTheme, hdc, CP_DROPDOWNBUTTONRIGHT,
+		!enabled ? CBXSR_DISABLED : pressed && hot ? CBXSR_PRESSED : hot ? CBXSR_HOT : CBXSR_NORMAL,
+		&rcArrow, rc);
+}

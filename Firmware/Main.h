@@ -33,6 +33,12 @@ struct UnitID
     // up to the user to configure properly.
     uint8_t unitNum = 1;
 
+    // DOF MX Controller Unit Number.  If MX ports are configured, this
+    // specifies the DOF unit number that the DOF Config Tool uses to
+    // identify the device.  This must be in the DOF range reserved for
+    // WS2812 LED strip devices, 30-39.
+    uint8_t dofMXUnitNum = 0;
+
     // Pinscape unit name.  This is a human-friendly name that can be
     // displayed in lists of units on the host side.  It doesn't have
     // any particular uniqueness or format requirements, although it

@@ -60,6 +60,7 @@
 #include "ADCManager.h"
 #include "TimeOfDay.h"
 #include "TVON.h"
+#include "MX.h"
 #include "ExpansionBoard.h"
 #include "Plunger/Plunger.h"
 #include "Plunger/ZBLaunch.h"
@@ -650,8 +651,9 @@ static void Configure(PicoReset::BootMode bootMode)
     // configure the buttons inputs
     Button::Configure(json);
 
-    // configure outputs
+    // configure the output managers
     OutputManager::Configure(json);
+    DOFMX::Configure(json);
 
     // configure TV ON
     tvOn.Configure(json);
@@ -747,6 +749,7 @@ static void MainLoop()
 
         // Run output manager tasks
         OutputManager::Task();
+        dofmx.Task();
 
         // Run TV-ON tasks
         tvOn.Task();
@@ -838,6 +841,9 @@ static void SecondCoreMain()
 
         // run 74HC165 second-core tasks
         C74HC165::SecondCoreTask();
+
+        // run WS2812 Parallel driver second-core tasks
+        WS2812Parallel::SecondCoreTask();
 
         // update statistics
         uint64_t now = time_us_64();

@@ -1,5 +1,5 @@
 // Pinscape Pico - Feedback Device Controller HID Interface Protocol
-// Copyright 2024 Michael J Roberts / BSD-3-Clause license, 2025 / NO WARRANTY
+// Copyright 2024, 2026 Michael J Roberts / BSD-3-Clause license, 2025 / NO WARRANTY
 //
 // This file defines the protocol for our Feedback Controller HID
 // interface.
@@ -308,6 +308,51 @@ namespace PinscapePico
         // input event reports are given priority.
         static const uint8_t REQ_QUERY_STATUS = 0x02;
 
+        // QUERY MX CONFIGURATION
+        // <0x03:BYTE> <Index:BYTE>
+        //
+        // Queries the DOF MX port configuration.  "MX", for Matrix, is
+        // DOF's term for a device port that actually represents a
+        // collection of physical devices, arranged in a two-dimensional
+        // array - essentially a dot matrix display, conceptually.  In
+        // practice, the only kind of physical device that has ever been
+        // implemented under the DOF MX framework is WS2812 light strips.
+        // Even though a WS2812 strip is itself one-dimensional, multiple
+        // strip segments can be joined together into a single logical
+        // daisy chain for the purposes of the data signal, which makes
+        // it possible to create a two-dimensional dot matrix that looks
+        // to the Pico and DOF like a single logical strip.  DOF has
+        // logic to support this exact scenario, given configuration
+        // data about the geometry.
+        //
+        // Originally, DOF required the user to define the LED strip
+        // layout manually, by hand-editing an XML configuration file.
+        // Dude's Cab Controller introduced a mechanism for storing the
+        // LED strip layout data on the device, so that the DOF driver
+        // for that device can query the stored config data and construct
+        // the internal DOF structures automatically, without any need
+        // for the user to hand-edit the configuration.  Pinscape Pico
+        // has the same capability to store the LED layout on the Pico,
+        // and this query command is the way the PS Pico DOF driver
+        // retrieves the data for automatic configuration.
+        //
+        // The configuration is stored as a collection of MX port
+        // descriptions.  Each MX port corresponds to one 2D grid of
+        // pixels and one nominal DOF output port number.  The <Index>
+        // byte in the request specifies which element of the collection
+        // is being retrieved; elements are numbered sequentially from
+        // 0.  The host can determine how many elements are available by
+        // making queries starting at index 0, incrementing the index as
+        // long until an invalid item is reported in the reply.
+        //
+        // The device sends back a RPT_MX_CONFIG reply in response
+        // to this request.
+        static const uint8_t REQ_MX_CONFIG = 0x03;
+
+        // QUERY MX CUSTOM FADING CURVE
+        static const uint8_t REQ_MX_FADING_CURVE = 0x04;
+
+
         // NIGHT MODE
         // <0x10:BYTE> <Mode:BYTE>
         //
@@ -328,7 +373,7 @@ namespace PinscapePico
         //   1 -> manual mode on (turns on relay until next 'manual mode off' command)
         //   2 -> manual pulse (turns on relay for the configured TV ON pulse time)
         //   * -> other values are reserved for future use
-        static const int REQ_TV_RELAY = 0x11;
+        static const uint8_t REQ_TV_RELAY = 0x11;
 
         // CENTER NUDGE DEVICE
         // <0x12:BYTE>
@@ -336,7 +381,7 @@ namespace PinscapePico
         // This immediately applies the average of recent readings (over
         // the last few seconds) as the center point for the
         // accelerometer X/Y axes.  No arguments.
-        static const int REQ_CENTER_NUDGE = 0x12;
+        static const uint8_t REQ_CENTER_NUDGE = 0x12;
 
         // IR SEND
         // <0x13:BYTE> <Protocol:BYTE> <Flags:BYTE> <Command:UINT64> <Count:BYTE>
@@ -351,7 +396,7 @@ namespace PinscapePico
         // so the easiest way to get the correct code for a given button
         // on a given remote control is via the learning feature in the
         // Config Tool.
-        static const int REQ_IR_TX = 0x13;
+        static const uint8_t REQ_IR_TX = 0x13;
 
         // SET WALL CLOCK TIME
         // <0x14:BYTE> <Year:UINT16> <Month:BYTE> <Day:BYTE> <Hour:BYTE> <Minute:BYTE> <Second:BYTE>
@@ -371,14 +416,20 @@ namespace PinscapePico
         // expressed in nominal calendar terms, with the four-digit
         // year, month 1-12, day 1-31.  The time is on a 24-hour clock,
         // with the hour in the range 0-23.
-        static const int REQ_SET_CLOCK = 0x14;
+        static const uint8_t REQ_SET_CLOCK = 0x14;
 
         // ALL PORTS OFF
-        // <0x20:BYTE>
+        // <0x20:BYTE> <Flags:BYTE>
         //
         // Turns off all output ports by setting their PWM brightness/
         // intensity settings to zero.
-        static const int REQ_ALL_OFF = 0x20;
+        //
+        // <Flags> contains bit flags:
+        //
+        //   0x01     MX ports: if 1, turn off all MX ports; if 0,
+        //            turn off all regular scalar ports
+        //
+        static const uint8_t REQ_ALL_OFF = 0x20;
 
         // SET OUTPUT PORT BLOCK
         // <0x21:BYTE> <NumPorts:BYTE> <FirstPortNumber:BYTE> <Level1:BYTE> <Level2:BYTE> ... <LevelN:BYTE>
@@ -401,7 +452,7 @@ namespace PinscapePico
         // can only set half as many ports per command, but it can set
         // any random collection of ports, without any restrictions on
         // adjacency in their numbering.
-        static const int REQ_SET_PORT_BLOCK = 0x21;
+        static const uint8_t REQ_SET_PORT_BLOCK = 0x21;
 
         // SET OUTPUT PORTS
         // <0x22:BYTE> <NumPorts:BYTE> <PortNumber1:BYTE> <Level1:BYTE> <PortNumber2:BYTE> <Level2:BYTE> ... <PortNumberN:BYTE> <LevelN:BYTE>
@@ -422,7 +473,7 @@ namespace PinscapePico
         // the ports to be set are grouped together, and it might
         // be more efficient to use SET OUTPUT PORTS when they're
         // not grouped.
-        static const int REQ_SET_PORTS = 0x22;          // set individual output ports
+        static const uint8_t REQ_SET_PORTS = 0x22;
 
         // LEDWIZ SBA
         // <0x30:BYTE> <FirstPortNumber:BYTE> <State1:BYTE> <State2:BYTE> <State3:BYTE> <State4:BYTE> <Period:BYTE>
@@ -446,7 +497,7 @@ namespace PinscapePico
         // necessary to emulate the LedWiz at the USB level, since all
         // legacy LedWiz-aware applications should be going through the
         // DLL.
-        static const int REQ_LEDWIZ_SBA = 0x30;
+        static const uint8_t REQ_LEDWIZ_SBA = 0x30;
 
         // LEDWIZ PBA
         // <0x31:BYTE> <FirstPortNumber:BYTE> <NumPorts:BYTE> <Port1:BYTE> ...
@@ -469,7 +520,85 @@ namespace PinscapePico
         // via USB PBA messages, but the public API exposed by the DLL
         // sets all 32 ports at once.  Our larger message size allows
         // mapping the 32-port PBA API call to a single USB message.
-        static const int REQ_LEDWIZ_PBA = 0x31;
+        static const uint8_t REQ_LEDWIZ_PBA = 0x31;
+
+        // SET MX PORTS
+        // <0x40:BYTE> <Index:BYTE> <Data:BYTE[61]>
+        //
+        // Sets a set of MX (LED strip) LEDs.
+        //
+        //  <Index>   = the index of the MX configuration element, using
+        //              the same numbering as RPT_MX_CONFIG
+        //
+        //  <Data>    = LED data
+        //
+        // The <Data> section consists of a series varying-length elements
+        // of this form:
+        //
+        // <FirstLedNum> <Flags/Count> <Value> ...
+        //
+        // <FirstLedNum> is the LED number of the first pixel to update, as
+        // a DELTA from the BASE VALUE.  0 has the special meaning "end of
+        // message", which is only required if the message doesn't use all
+        // 61 bytes of the <Data> section.  The BASE VALUE is 0 for the
+        // first element of the <Data> section, and is the LAST LED NUMBER
+        // of the prior group for each additional element.  The first LED
+        // in the underlying linear LED array is labeled #1.  (We use a
+        // delta instead of an absolute LED number to reduce the message
+        // size slightly.  For LEDs beyond #127, we'd always have to encode
+        // the absolute LED number in two bytes, but it's likely that the
+        // gap between LEDs being updated will be less than 128 and thus
+        // still fit in one byte.)
+        // 
+        // For example, if the first element has <FirstLedNum> = 3, we add 3
+        // to the base value of 0 (since this is the first element), to get
+        // LED #3, which is the 3rd LED in the linear array.  If this element
+        // has a count of 2, it covers LED #3 and LED #4, so the BASE VALUE
+        // for the next element is 4.
+        //
+        // The <FirstLedNum> field is either one or two bytes long.  If the
+        // value to be encoded is 0..127, it's one byte, with zero in the
+        // high bit; if the encoded value is 128..32767, it's encoded as two
+        // bytes, with the low-order 7 bits in the first byte and the high
+        // bit set to 1, and the high-order 15 bits in the second byte.  So
+        // the value can be recovered as:
+        //
+        //   (b[0] & 0x80) == 0 ? b[0] : (b[0] & 0x7F) | (b[1] << 7)
+        //
+        // <Flags/Count> is the number of consecutive LEDs to update,
+        // plus two flag bits:
+        //
+        //    0x80  REPEAT: if 1, there's only one <Value> entry, and
+        //          this same value is repeated for all LEDs in the
+        //          set specified by the count.  If 0, there are the
+        //          same number of <Value> entries as LEDs in the
+        //          count, with each LED getting its own value.
+        //
+        //    0x40  LONG COUNT: if 1, the <Flags/Count> field is two
+        //          bytes, with the low-order 6 bits in the first
+        //          byte, and the high-order 8 bits in the second
+        //          byte.  If 0, the field is only one byte, and the
+        //          full count is in the low-order 6 bits.
+        //
+        // The low-order six bits contain the low six bits of the
+        // count value.
+        //
+        // Note that the maximum possible count REPEAT == 0 is 19,
+        // because that requires 3*19 == 57 bytes for the <Values>
+        // list, which is the most that can fit into the 64-bit HID
+        // packet after deducting the minimum other message bytes.
+        // So <Flags/Count> values 20..63 are effectively reserved,
+        // leaving them available for assigning special meanings in
+        // the future, if needed.
+        //
+        // <Value> is a three-byte RGB triplet, in NATIVE FORMAT.  The
+        // underlying device's native format can be found in RPT MX
+        // CONFIG.  The client should query the native format during
+        // initialization, and then prepare SET MX PORTS messages in
+        // the format specified in the query reply.
+        //
+        static const uint8_t REQ_SET_MX_PORTS = 0x40;
+
     } __PackedEnd;
 
     // Device-to-host (IN) report format.  The device sends this struct
@@ -497,13 +626,13 @@ namespace PinscapePico
         //
 
         // invalid/empty report
-        static const int RPT_INVALID = 0x00;               
+        static const uint8_t RPT_INVALID = 0x00;               
 
         // IDENTIFICATION REPORT
         // <0x01:BYTE> <UnitNumber:BYTE> <UnitName:CHAR[32]> <ProtocolVer:UINT16>
         //   <HardwareID:BYTE[8]> <NumPorts:UINT16> <PlungerType:UINT16>
         //   <LedWizUnitMask:UINT16> <NudgeRange:UINT8>
-        //   <FirmwareVersion:BYTE[3]>
+        //   <FirmwareVersion:BYTE[3]> <MXUnitNumber:BYTE>
         //
         // This report is sent to the host in response to a REQ_QUERY_ID
         // command.  The arguments provide the host with identifying
@@ -512,12 +641,13 @@ namespace PinscapePico
         // <UnitNumber>     = the Pinscape unit number set in the configuration, used as the DOF identifier
         // <UnitName>       = the Pinscape unit name set in the configuration, as a user-friendly name for unit listings
         // <ProtocolVer>    = version number of the Feedback Controller protocol (FEEDBACK_CONTROL_VERSION)
+        // <HardwareID>     = the Pico's unique 64-bit hardware ID, as an array of 8 bytes
         // <NumPorts>       = the number of output ports currently configured
         // <PlungerType>    = plunger sensor type code; one of the PLUNGER_xxx constants below
-        // <HardwareID>     = the Pico's unique 64-bit hardware ID, as an array of 8 bytes
         // <LedWizUnitMask> = mask of unit numbers to assign as virtual LedWiz units
         // <NudgeRange>     = nudge device dynamic range, as a "g" range; 0 if no nudge device or not available
         // <FirmwareVersion> = firmware version, as major, minor, patch bytes; all zero if not available
+        // <MXUnitNumber>   = DOF unit number for MX effects ports, 30-39, or 0 if MX effects aren't configured
         //
         // The Unit Number is a small integer (typically starting at 1 for
         // the first Pinscape unit in a system, and numbered sequentially
@@ -626,17 +756,27 @@ namespace PinscapePico
         // firmware version separates the two.  Every field added from here
         // on inherits the same benefit.
         //
-        static const int RPT_ID = 0x01;
+        // The MX Unit Number is the DOF unit number for our MX effects
+        // ports, or zero if not MX ports are configured.  When MX ports are
+        // configured, Pinscape Pico can act like a DOF WS2812 LED strip, IN
+        // ADDITION to its normal output controller interface.  When this is
+        // enabled, the Pinscape DOF driver creates a separate virtual DOF
+        // unit for the MX interface, and assigns it the MX Unit Number set
+        // here.  This is the unit number that you use in the DOF Config
+        // Tool to configure the MX ports.  DOF reserves the range of unit
+        // numbers 30-39 for WS2812 LED strip controllers.
+        // 
+        static const uint8_t RPT_ID = 0x01;
 
         // plunger type codes
-        static const int PLUNGER_NONE = 0;         // no plunger configured
-        static const int PLUNGER_POT = 1;          // potentiometer
-        static const int PLUNGER_AEDR8300 = 2;     // AEDR-8300 quadrature encoder
-        static const int PLUNGER_VCNL4010 = 3;     // VCNL4010 IR proximity sensor
-        static const int PLUNGER_VL6180X = 4;      // VL6180X IR time-of-flight distance sensor
-        static const int PLUNGER_TCD1103 = 5;      // TCD1103 linear optical sensor (1500 pixels)
-        static const int PLUNGER_TSL1410R = 6;     // TSL1410R linear optical sensor (1280 pixels)
-        static const int PLUNGER_TSL1412S = 7;     // TSL1412S linear optical sensor (1536 pixels)
+        static const uint8_t PLUNGER_NONE = 0;         // no plunger configured
+        static const uint8_t PLUNGER_POT = 1;          // potentiometer
+        static const uint8_t PLUNGER_AEDR8300 = 2;     // AEDR-8300 quadrature encoder
+        static const uint8_t PLUNGER_VCNL4010 = 3;     // VCNL4010 IR proximity sensor
+        static const uint8_t PLUNGER_VL6180X = 4;      // VL6180X IR time-of-flight distance sensor
+        static const uint8_t PLUNGER_TCD1103 = 5;      // TCD1103 linear optical sensor (1500 pixels)
+        static const uint8_t PLUNGER_TSL1410R = 6;     // TSL1410R linear optical sensor (1280 pixels)
+        static const uint8_t PLUNGER_TSL1412S = 7;     // TSL1412S linear optical sensor (1536 pixels)
 
         // STATUS REPORT
         // <0x02:BYTE> <Flags:BYTE> <TvOnState:BYTE> <StatusLed:RGB>
@@ -667,7 +807,7 @@ namespace PinscapePico
         // addition, a status report is sent on each USB polling cycle
         // when continuous status reporting mode is enabled and no other
         // query or event reports are pending.
-        static const int RPT_STATUS = 0x02;
+        static const uint8_t RPT_STATUS = 0x02;
 
         // IR COMMAND RECEIVED
         // <0xF0:BYTE> <Protocol:BYTE> <ProtocolFlags:BYTE> <Command:UINT64> <CommandFlags:BYTE> <ElapsedTime:UINT64>
@@ -743,7 +883,220 @@ namespace PinscapePico
         // which the application prompts the user to manually send commands
         // (by pressing buttons on a remote) and uses these events to
         // associate button presses with command codes received.
-        static const int RPT_IR_COMMAND = 0xF0;
+        static const uint8_t RPT_IR_COMMAND = 0xF0;
+
+        // MX CONFIG REPORT
+        // <0x03:BYTE> <Index:BYTE> <Flags:BYTE> <DOFPort:BYTE>
+        //     <Width:UINT16> <Height:UINT16> <Arrangement:BYTE>
+        //     <RefreshTime:BYTE> <Brightness:BYTE> <FadingCurve:BYTE>
+        //
+        // This is sent in response to a REQ_MX_CONFIG command.  The
+        // <Index> is the same as in the request, so that the host can
+        // correlate reply to requst.  If the index is beyond the end of
+        // the MX configuration list, the DOF port is set to 0.
+        //
+        // This defines one DOF MX matrix.  An MX matrix defines a
+        // two-dimension grid of LED pixels of size (Width x Height)
+        // that's implemented with WS2812 LED strips on the device.  On
+        // the DOF side, this corresponds to a nominal DOF port number
+        // for the Pinscape Pico device.
+        //
+        // Physically, each 2D MX matrix maps to one or more segments
+        // of one or more WS2812 strips.  The mapping from 2D layout to
+        // individual LED ports is handled on the Pinscape side, so DOF
+        // only needs to know the logical grid layout, which is what we
+        // report here.
+        //
+        //  <Index>   = Matrix index; matches the index in the request
+        //
+        //  <Flags>   = Bit flags:
+        //
+        //              0x80  DOF LedWizEquivalent association:
+        //                    0 -> main Pinscape unit (LedWizEquiv 120-135)
+        //                    1 -> virtual WS2811 unit (LedWiz Equiv 30-39,
+        //                         using the <MXUnitNumber> in the ID report
+        //
+        //                    This specifies which LedWizEquivalent unit
+        //                    the port should be associated with in DOF,
+        //                    which determines which directoutputconfigXX.ini
+        //                    file DOF reads for the port's effect settings.
+        //                    Pinscape Pico always has its own LedWizEquiv
+        //                    at LedWiz equiv number 120-135, corresponding
+        //                    to Pinscape Pico unit numbers 1-16.  Pinscape's
+        //                    DOF driver can optionally set up a second
+        //                    LedWizEquiv under the unit number range that
+        //                    the DOF Config Tool reserves for WS2811 LED
+        //                    strip controllers, 30-39.  The <MXUnitNumber>
+        //                    field in the ID report (RPT_ID) sets the
+        //                    LedWizEquiv number to use for that second
+        //                    interface, if enabled.  This flag specifies
+        //                    which of those two LedWizEquivalent objects
+        //                    to use to bind this individual port.
+        //
+        //              0x07  Format mask.  The low-order 3 bits of the
+        //                    flags specify the color element ordering for
+        //                    the native LEDs:
+        //
+        //                    0 = invalid
+        //                    1 = RGB
+        //                    2 = RBG
+        //                    3 = GRB (standard WS2812 format)
+        //                    4 = GBR
+        //                    5 = BRG
+        //                    6 = BGR
+        //                   
+        //
+        //  <DOFPort> = Nominal DOF port number, starting at 1; this is the
+        //              DOF port number within the Pinscape Pico device
+        //              where the LED strip is mapped.  This is set to 0
+        //              to indicate that the <Index> is beyond the end of
+        //              the list.
+        //
+        //  <Width>   = Width of the physical LED matrix layout, in pixels
+        //
+        //  <Height>  = Height of the physical LED matrix layout, in pixels
+        //
+        //  <Arrangement> = Pixel ordering; this specifies the mapping from
+        //              the linear LED daisy chain to the 2D grid.  Each
+        //              ID maps to a DOF LedStrip.LedStripArrangementEnum
+        //              value (although note that the integer values we use
+        //              are arbitrary and might not match the DOF enum
+        //              ordering - see "Important:" below):
+        //
+        //                  Pinscape ID     DOF enum name
+        //                  ===========     =============
+        //                     0            (NA - undefined/invalid)
+        //                     1            LeftRightTopDown
+        //                     2            LeftRightBottomUp
+        //                     3            RightLeftTopDown
+        //                     4            RightLeftBottomUp
+        //                     5            TopDownLeftRight
+        //                     6            TopDownRightLeft
+        //                     7            BottomUpLeftRight
+        //                     8            BottomUpRightLeft
+        //                     9            LeftRightAlternateTopDown
+        //                    10            LeftRightAlternateBottomUp
+        //                    11            RightLeftAlternateTopDown
+        //                    12            RightLeftAlternateBottomUp
+        //                    13            TopDownAlternateLeftRight
+        //                    14            TopDownAlternateRightLeft
+        //                    15            BottomUpAlternateLeftRight
+        //                    16            BottomUpAlternateRightLeft
+        //
+        //  <RefreshTime> = Refresh cycle time, in 100us units (1 = 100us,
+        //              10 = 1ms, 100=10ms).  Gives the approximate time
+        //              between updates to the LED strip on the device side.
+        //              The host can use this to avoid sending USB updates
+        //              faster than the device will actually display them.
+        //              This is purely advisory - it does no harm on the
+        //              device side for the host to send updates as fast
+        //              as it can (the limiting factor being the USB HID
+        //              protocol speed).  But redundant USB updates sent
+        //              between physical device-side WS2812 transmission
+        //              cycles are essentially wasted work on the host, so
+        //              the host might wish to throttle updates for its
+        //              own benefit in managing its CPU usage.
+        //
+        //  <Brightness> = Brightness level, 0 to 100.  This is a global
+        //              brightness control for the LED strip, which DOF
+        //              applies to its calculated effect brightness.
+        //
+        //  <FadingCurve> = DOF fading curve ID.  This is an integer ID
+        //              that corresponds to a DOF built-in fading curve,
+        //              from DirectOutput.General.Curve.CurveTypeEnum:
+        //
+        //                  Pinscape ID     DOF enum name
+        //                  ===========     =============
+        //                     0            (NA - undefined/invalid)
+        //                     1            Linear
+        //                     2            Linear0To224
+        //                     3            Linear0To192
+        //                     4            Linear0To160
+        //                     5            Linear0To128
+        //                     6            Linear0To96
+        //                     7            Linear0To64
+        //                     8            Linear0To32
+        //                     9            Linear0To16
+        //                    10            InvertedLinear
+        //                    11            SwissLizardsLedCurve
+        //                    12-127        Reserved for future DOF pre-defined items
+        //                    128-255       Reserved for user-defined curves
+        //
+        //              Values 128-255 are reserved for user-defined fading
+        //              curves.  DOF lets the user define custom fading curves
+        //              in the DOF cabinet config XML file.  The host can use
+        //              REQ_MX_FADING_CURVE to query the curve descriptor.
+        //
+        // Important: the <Arrangement> and <FadingCurve> values use integer
+        // IDs assigned WITHIN THE PROTOCOL ONLY.  These MUST NOT be assumed
+        // to match the order of the corresponding DOF enums, so DON'T use a
+        // C# type cast to convert from integer to DOF enum directly.
+        // Instead, C# client code must translate from our integer values to
+        // the corresponding DOF enums BY NAME, such as with a C# Dictionary
+        // keyed by the integer values listed here.
+        static const uint8_t RPT_MX_CONFIG = 0x03;
+
+        // MX CUSTOM FADING CURVE REPORT
+        // <0x04:BYTE> <FadeID:BYTE> <Sequence:BYTE> <Data:BYTE[60]>
+        //
+        // This is sent in response to REQ_MX_FADING_CURVE.
+        //
+        //  <FadeID>    = the fading curve ID queried in the request
+        //
+        //  <Sequence>  = Sequence number:
+        //
+        //                 0  -> Reference to named curve defined in the user's
+        //                       DOF cabinet config XML file.  <Data> contains a
+        //                       null-terminated ASCII string with the name.  This
+        //                       is the only response packet for a named curve.
+        //
+        //                 1  -> First part of custom data.  <Data> contains
+        //                       the first 60 bytes of the custom fade definition.
+        //
+        //                 2  -> Second part of custom data.  <Data> contains
+        //                       bytes 61-120 of the custom fade definition.
+        //
+        //                 3  -> Third part of custom data.  <Data> contains
+        //                       bytes 121-180 of hte custom fade definition.
+        //
+        //                 4  -> Fourth part of custom data.  <Data> contains
+        //                       bytes 181-240 of the custom fade definition.
+        //
+        //                 5  -> Last part of custom data.  <Data> contains
+        //                       bytes 240-256 of the custom data, with zero
+        //                       padding after byte 256.
+        //
+        // <Data>       = Array of bytes.  The meaning depends on <Sequence>:
+        //
+        //                <Sequence> 0: the name of the referenced curve, as
+        //                a character string with a maximum length of 60 bytes,
+        //                padded at the end with null (zero) bytes.  The string
+        //                is NOT null-terminated if it completely fills the
+        //                available 60 bytes.  The character set is whatever
+        //                the user used to prepare the JSON config file stored
+        //                on the Pico (so the host can generally assume it's
+        //                the same as its own default single-byte character
+        //                set, provided the JSON file was prepared on the same
+        //                type of host machine).
+        //
+        //                <Sequence> 1-5: Curve data bytes, with the data
+        //                specified by the user in the JSON config file on
+        //                the Pico.
+        //
+        // The response will be sent as EITHER a string name reference OR
+        // a custom data sequence, according to how the user defined the curve
+        // in their Pinscape Pico configuration.  If the user provided a full
+        // data set for the curve, the data set will be reported; otherwise,
+        // only the name is reported.  When the user omits the data set in
+        // the Pico configuration, it means that the curve is defined on the
+        // host side in the DOF configuration, and the user only wants to
+        // reference that host-defined curve.
+        //
+        // If there's no user-defined curve associated with the <FadeID>
+        // value, the Pico sends back a name report (sequence 0) with an
+        // empty string for the name (all bytes set to zero).
+        static const uint8_t RPT_MX_FADING_CURVE = 0x04;
+
     } __PackedEnd;
 }
 

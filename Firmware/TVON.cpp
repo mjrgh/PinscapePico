@@ -110,7 +110,7 @@ void TVON::Configure(JSONParser &json)
 
             // Parse the set port as an output device.  Use digital mode (not PWM)
             // by default, since this is a digital signal to the power-sense circuit.
-            setPort.reset(OutputManager::ParseDevice("tvon.powerDetect.set", "TV ON Set", json, detect->Get("set"), false, true));
+            setPort.reset(OutputManager::ParseDevice("tvon.powerDetect.set", -1, "TV ON Set", json, detect->Get("set"), false, true));
 
             // if both are valid, proceed with TV ON configuration
             if (sensePort != nullptr && setPort != nullptr)
@@ -146,7 +146,7 @@ void TVON::Configure(JSONParser &json)
             // by default, since the relay doesn't derive any benefit from PWM.
             if (const auto *port = relay->Get("port"); !port->IsUndefined())
             {
-                relayPort.reset(OutputManager::ParseDevice("tvon.relay.port", "TV Relay", json, port, false, true));
+                relayPort.reset(OutputManager::ParseDevice("tvon.relay.port", -1, "TV Relay", json, port, false, true));
                 if (relayPort != nullptr)
                 {
                     char buf[40];

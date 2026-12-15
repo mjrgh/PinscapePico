@@ -284,6 +284,73 @@
    to the previous port
 </ul>
 
+<h2>MX Ports</h3>
+<p>
+   A DOF "MX" port is a port that controls an addressable LED strip,
+   also known as a smart LED strip or WS2812 strip.  These strips
+   have individually addressable LEDs, allowing DOF to display
+   animated lighting effects that move across the strip.  Pinscape
+   shows MX ports in the list as device type "MX".
+</p>
+<p>
+   An MX port controls many individual LEDs, but only appears as
+   a single port, so the output tester gives you slightly different
+   options compared to regular ports.
+</p>
+<p>
+   First, an MX port has three sliders, for separately testing the
+   Red, Green, and Blue color channels of the LEDs.  DOF MX ports
+   are designed specifically for RGB devices, so the Config Tool
+   provides controls for manipulating their color settings.
+   Adjusting the sliders sets the color display for the whole
+   collection of LEDs mapped to the MX port.
+</p>
+<p>
+   When you manipulate an MX port's sliders, the MX port goes
+   into test mode, during which it will ignore any contradictory
+   commands that DOF sends to the ports.  This lets you test
+   the LEDs without any interference from other programs.  Setting
+   all of the sliders back to zero returns the MX port to normal
+   operation.
+</p>
+<p>
+   The MX ports in the output list are "write only".
+   They let you <b>set</b> the RGB levels across an MX port's
+   LEDs for testing purposes, but they can't show you the levels
+   that DOF is currently sending, the way other ports can.  This
+   is because of the multi-LED aspect of the ports; the output
+   list doesn't have enough room to show the individual LEDs.
+   You can still see the active levels on the physical WS2812
+   strips over in the "Physical Device Ports" section.
+</p>
+<p>
+   Second,    of troubleshooting.
+</p>
+<ul>
+   <li><b>All On</b> mode sets all of the port's LEDs to the
+   RGB level selected with the sliders.
+   <li><b>Pulsate</b> mode fades the brightness of all of the
+   LEDs in and out between OFF and the RGB level selected
+   with the sliders.
+   <li><b>Scan</b> mode lights up one LED at a time, moving
+   the lit LED rapidly across the grid, scanning across rows
+   from left to right, one row at a time from top to bottom.
+   This mode helps verify that the <tt>order</tt> setting
+   in your JSON configuration produces the intended geometry
+   when you're setting up a rectangular grid with multiple
+   rows and columns.
+</ul>
+
+<h2>Virtual WS2811 Controller Ports</h2>
+
+<p>
+   If you configured an <tt>mx:{ }</tt> section in the JSON configuration,
+   the logical output port list has a separate section at the bottom
+   showing the ports that appear in the DOF Config Tool under the
+   virtual "WS2811 Controller" that Pinscape creates for DOF's use.
+</p>
+
+
 <h2>Physical devices</h2>
 <p>
    The right panel shows the physical output devices, including the
@@ -333,6 +400,13 @@
    aren't mapped to logical output ports.  The diagram includes
    ports that are configured as outputs for other purposes,
    such as sending logic/control signals to peripheral chips.
+</p>
+
+<h3>WS2812 LED strips</h3>
+<p>
+   Addressable LED strips are displayed a little differently.
+   They're shown as depictions of the individual LEDs, showing the
+   current color on each LED.
 </p>
 
 </body>

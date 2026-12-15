@@ -877,6 +877,10 @@ int VendorInterface::QueryID(DeviceID &id)
 			GetNextStr(id.picoSDKVersion);
 			GetNextStr(id.tinyusbVersion);
 			GetNextStr(id.compilerVersion);
+
+			std::string mxUnit;
+			GetNextStr(mxUnit);
+			id.dofMXUnitNum = atoi(mxUnit.c_str());
 		}
 	}
 
@@ -1231,8 +1235,12 @@ int VendorInterface::QueryGPIOConfig(GPIOConfig gpio[30])
 	// the array by the actual size stored in the transfer data.
 	const uint8_t *portSrcPtr = reinterpret_cast<const uint8_t*>(&gc->port[0]);
 	GPIOConfig *portDst = gpio;
-	for (UINT i = 0 ; i < gc->numPorts ; ++i, portSrcPtr += gc->cbPort, ++portDst)
+	for (UINT i = 0 ; i < gc->numPorts && i < 30 ; ++i, portSrcPtr += gc->cbPort, ++portDst)
 	{
+		// validate the offset
+		if (portSrcPtr + gc->cbPort - xferIn.data() > static_cast<int>(xferIn.size()))
+			return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
 		// get the transfer port struct at the current array offset
 		const auto *portSrc = reinterpret_cast<const PinscapePico::GPIOConfig::Port*>(portSrcPtr);
 
@@ -1246,7 +1254,28 @@ int VendorInterface::QueryGPIOConfig(GPIOConfig gpio[30])
 		// data at the given byte offset from the start of the transfer
 		// data.  Zero means that there's no string.
 		if (portSrc->usageOfs != 0)
-			portDst->usage.assign(reinterpret_cast<const char*>(xferIn.data() + portSrc->usageOfs));
+		{
+			// check that the start of the string is within the data returned
+			if (portSrc->usageOfs > xferIn.size())
+				return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
+			// check that there's a null terminator before the end of the data
+			const uint8_t *usageStr = xferIn.data() + portSrc->usageOfs;
+			bool foundTerminator = false;
+			for (const auto *p = usageStr ; p < xferIn.data() + xferIn.size() ; ++p)
+			{
+				if (*p == 0)
+				{
+					foundTerminator = true;
+					break;
+				}
+			}
+			if (!foundTerminator)
+				return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
+			// looks good - assign the string
+			portDst->usage.assign(reinterpret_cast<const char*>(usageStr));
+		}
 		else
 			portDst->usage.clear();
 	}
@@ -1909,12 +1938,14 @@ int VendorInterface::SetLogicalOutputPortLevel(uint8_t port, uint8_t level)
 
 int VendorInterface::SetPhysicalOutputPortLevel(
 	uint8_t deviceType, uint8_t configIndex,
-	uint8_t port, uint16_t pwmLevel)
+	uint32_t port, uint16_t pwmLevel)
 {
-	PinscapeRequest::Args::OutputDevPort args{ PinscapeRequest::SUBCMD_OUTPUT_SET_DEVICE_PORT };
+	PinscapeRequest::Args::OutputDevPort args{ 
+		port < 256 ? PinscapeRequest::SUBCMD_OUTPUT_SET_DEVICE_PORT : PinscapeRequest::SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT
+	};
 	args.devType = deviceType;
 	args.configIndex = configIndex;
-	args.port = port;
+	port < 256 ? args.port = static_cast<uint8_t>(port) : args.portExt = port;
 	args.pwmLevel = pwmLevel;
 	return SendRequestWithArgs(PinscapeRequest::CMD_OUTPUTS, args);
 }
@@ -2098,6 +2129,175 @@ int VendorInterface::QueryPhysicalOutputDeviceLevels(std::vector<PinscapePico::O
 
 	// success
 	return PinscapeResponse::OK;
+}
+
+int VendorInterface::QueryWS2812Config(std::vector<WS2812Config> &config)
+{
+	// clear any old data in the output vector
+	config.clear();
+
+	// send the request
+	PinscapeResponse resp;
+	std::vector<BYTE> xferIn;
+	uint8_t subcmd = PinscapeRequest::SUBCMD_WS2812_QUERY_DESCS;
+	int result = SendRequestWithArgs(PinscapeRequest::CMD_WS2812, subcmd, resp, nullptr, 0, &xferIn);
+	if (result != PinscapeResponse::OK)
+		return result;
+
+	// make sure that the transfer data is large enough to contain the
+	// list header fields we need to parse
+	if (xferIn.size() < offsetnext(PinscapePico::WS2812DescList, cbDesc))
+		return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
+	// Get the transfer data header
+	const auto *hdr = reinterpret_cast<const PinscapePico::WS2812DescList*>(xferIn.data());
+
+	// validate that the port level list is within the transfer bounds
+	if (static_cast<size_t>(hdr->cb + (hdr->numDescs * hdr->cbDesc)) > xferIn.size())
+		return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
+	// build the caller's configuration list
+	config.resize(hdr->numDescs);
+	const uint8_t *p = xferIn.data() + hdr->cb;
+	auto *dst = config.data();
+	for (unsigned int i = 0 ; i < hdr->numDescs ; ++i, p += hdr->cbDesc, ++dst)
+	{
+		const auto *src = reinterpret_cast<const PinscapePico::WS2812Desc*>(p);
+		dst->nLeds = src->nLeds;
+		dst->gpio = src->gpio;
+		dst->isParallelMode = ((src->flags & PinscapePico::WS2812Desc::F_PARALLEL_MODE) != 0);
+		strncpy_s(dst->format, src->format, 4);
+		dst->bitRate = src->bitRate;
+		dst->refreshRate = src->refreshRate;
+	}
+
+	// success
+	return PinscapeResponse::OK;
+}
+
+int VendorInterface::QueryWS2812PortLevels(int stripConfigIndex, std::vector<RGBW> &level)
+{
+	// clear any old data in the output vector
+	level.clear();
+
+	// send the request
+	PinscapeResponse resp;
+	std::vector<BYTE> xferIn;
+	uint8_t subcmd[2]{ PinscapeRequest::SUBCMD_WS2812_QUERY_PORT_LEVELS, static_cast<uint8_t>(stripConfigIndex) };
+	int result = SendRequestWithArgs(PinscapeRequest::CMD_WS2812, subcmd, resp, nullptr, 0, &xferIn);
+	if (result != PinscapeResponse::OK)
+		return result;
+
+	// the response is a packed array of R G B W byte quartets, so we
+	// can infer the number of ports from the number of bytes
+	level.resize(xferIn.size() / 4);
+
+	// parse the reply into RGBW structs for the caller
+	const auto *src = xferIn.data();
+	auto *dst = level.data();
+	for (size_t i = 0 ; i + 3 < xferIn.size() ; i += 4, src += 4)
+		*dst++ = { src[0], src[1], src[2], src[3] };
+
+	// success
+	return PinscapeResponse::OK;
+}
+
+int VendorInterface::SetWS2812PortLevels(int stripConfigIndex, const RGBW *level, int firstLed, int nLeds)
+{
+	// prepare the transfer data
+	size_t xferOutLen = nLeds * 4;
+	std::unique_ptr<BYTE[]> xferOut(new BYTE[nLeds * 4]);
+	const auto *src = level;
+	auto *dst = xferOut.get();
+	for (int i = 0 ; i < nLeds ; ++i, ++src)
+	{
+		*dst++ = src->r;
+		*dst++ = src->g;
+		*dst++ = src->b;
+		*dst++ = src->w;
+	}
+
+	// send the request
+	struct __pragma(pack(push,1)) Args
+	{
+		uint8_t subcmd;
+		uint8_t configIndex;
+		uint16_t firstLed;
+		uint16_t nLeds;
+	} __pragma(pack(pop));
+	Args args{
+		PinscapeRequest::SUBCMD_WS2812_SET_PORT_RANGE_LEVELS,
+		static_cast<uint8_t>(stripConfigIndex),
+		static_cast<uint16_t>(firstLed),
+		static_cast<uint16_t>(nLeds)
+	};
+	return SendRequestWithArgs(PinscapeRequest::CMD_WS2812, args, xferOut.get(), xferOutLen);
+}
+
+int VendorInterface::QueryMXPortConfig(std::vector<MXPortConfig> &ports)
+{
+	// clear old data
+	ports.clear();
+
+	// send the request
+	PinscapeResponse resp;
+	std::vector<BYTE> xferIn;
+	uint8_t subcmd = PinscapeRequest::SUBCMD_MX_QUERY_CONFIG;
+	int result = SendRequestWithArgs(PinscapeRequest::CMD_MX, subcmd, resp, nullptr, 0, &xferIn);
+	if (result != PinscapeResponse::OK)
+		return result;
+
+	// make sure that the transfer data is large enough to contain the
+	// list header fields we need to parse
+	if (xferIn.size() < offsetnext(PinscapePico::MXPortDescList, cbDesc))
+		return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
+	// Get the transfer data header
+	const auto *hdr = reinterpret_cast<const PinscapePico::MXPortDescList*>(xferIn.data());
+
+	// validate that the port level list is within the transfer bounds
+	if (static_cast<size_t>(hdr->cb + (hdr->numDescs * hdr->cbDesc)) > xferIn.size())
+		return PinscapeResponse::ERR_BAD_REPLY_DATA;
+
+	// build the caller's configuration list
+	ports.resize(hdr->numDescs);
+	const uint8_t *p = xferIn.data() + hdr->cb;
+	auto *dst = ports.data();
+	for (unsigned int i = 0 ; i < hdr->numDescs ; ++i, p += hdr->cbDesc, ++dst)
+	{
+		const auto *src = reinterpret_cast<const PinscapePico::MXPortDesc*>(p);
+		dst->index = i;
+		dst->ledWizEquiv = (src->dofIfc == src->IFC_WS2811 ? 
+			MXPortConfig::LedWizEquivType::WS2811 : MXPortConfig::LedWizEquivType::Pinscape);
+		dst->dofPort = src->dofPort;
+		dst->rgbFormat = static_cast<MXPortConfig::RGBFormat>(src->dofColorFormat);
+		dst->width = src->width;
+		dst->height = src->height;
+		dst->arrangement = static_cast<MXPortConfig::Arrangement>(src->dofArrangement);
+		dst->refreshTime = src->refreshTime;
+		dst->brightness = src->brightness;
+		dst->fadingCurve = static_cast<MXPortConfig::FadingCurve>(src->fadingCurveID);
+	}
+
+	// success
+	return PinscapeResponse::OK;
+}
+
+int VendorInterface::MXTest(int configIndex, MXTestMode mode, uint8_t r, uint8_t g, uint8_t b)
+{
+	PinscapeRequest::Args::MXTest args{
+		PinscapeRequest::SUBCMD_MX_TEST,
+		static_cast<uint8_t>(configIndex),
+		static_cast<uint8_t>(mode),
+		r, g, b,
+	};
+	return SendRequestWithArgs(PinscapeRequest::CMD_MX, args);
+}
+
+int VendorInterface::MXCancelTestMode()
+{
+	uint8_t args = PinscapeRequest::SUBCMD_MX_CANCEL_TEST_MODE;
+	return SendRequestWithArgs(PinscapeRequest::CMD_MX, args);
 }
 
 int VendorInterface::SetOutputTestMode(bool testMode, uint32_t timeout_ms)

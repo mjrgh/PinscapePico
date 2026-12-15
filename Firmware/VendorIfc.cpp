@@ -31,6 +31,7 @@
 #include "Buttons.h"
 #include "XInput.h"
 #include "Outputs.h"
+#include "MX.h"
 #include "NightMode.h"
 #include "TimeOfDay.h"
 #include "Config.h"
@@ -49,6 +50,7 @@
 #include "Devices/ShiftReg/74HC165.h"
 #include "Devices/PWM/PWMWorker.h"
 #include "Devices/ADC/PicoADC.h"
+#include "Devices/LEDStrip/WS2812.h"
 #include "Watchdog.h"
 
 // Tinyusb has a serious regression in the official 0.17.0 release that
@@ -313,7 +315,7 @@ void PinscapeVendorIfc::ProcessRequest()
 #error Unknown target
 #endif
             
-            // set the unit number
+            // set the Pinscape unit number
             ids.unitNum = unitID.unitNum;
 
             // set the LedWiz unit number
@@ -350,6 +352,13 @@ void PinscapeVendorIfc::ProcessRequest()
 
             // copy the compiler version into the transfer data
             for (const char *p = COMPILER_VERSION_STRING ; *p != 0 && dst+1 < dstMax ; *dst++ = *p++);
+            *dst++ = 0;
+
+            // add the DOF MX unit number
+            int mx = unitID.dofMXUnitNum;
+            if (mx > 100) { int d = mx/100; *dst++ = static_cast<uint8_t>('0' + d); mx -= d*100; }
+            if (mx > 10) { int d = mx/10; *dst++ = static_cast<uint8_t>('0' + d); mx -= d*10; }
+            *dst++ = static_cast<uint8_t>(mx + '0');
             *dst++ = 0;
 
             // set the transfer data
@@ -789,6 +798,15 @@ void PinscapeVendorIfc::ProcessRequest()
             }
             break;
 
+        case Request::SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT:
+            // set a physical device output port level, bypassing the output
+            // manager; test mode must be enabled
+            {
+                const auto &a = curRequest.args.outputDevPort;
+                OutputManager::SetDevicePortLevel(a.devType, a.configIndex, a.portExt, a.pwmLevel);
+            }
+            break;
+
         case Request::SUBCMD_OUTPUT_PWMWORKER_RESET:
         case Request::SUBCMD_OUTPUT_PWMWORKER_BOOTLOADER:
             // reboot a PWMWorker Pico
@@ -1106,6 +1124,103 @@ void PinscapeVendorIfc::ProcessRequest()
             
         default:
             // invalid subcommand
+            resp.status = Response::ERR_BAD_SUBCMD;
+            break;
+        }
+        break;
+
+    case Request::CMD_WS2812:
+        // WS2812 commands
+        switch (curRequest.args.argBytes[0])
+        {
+        case Request::SUBCMD_WS2812_QUERY_DESCS:
+            // query descriptors
+            pXferOut = xferOut.data;
+            if ((resp.xferBytes = WS2812::VendorIfcQueryDescs(xferOut.data, sizeof(xferOut.data))) == 0)
+                resp.status = Response::ERR_FAILED;
+            break;
+            
+        case Request::SUBCMD_WS2812_QUERY_PORT_LEVELS:
+            // query port levels
+            pXferOut = xferOut.data;
+            if (auto *strip = WS2812::GetStrip(curRequest.args.argBytes[1]); strip == nullptr)
+                resp.status = Response::ERR_BAD_PARAMS;
+            else if ((resp.xferBytes = strip->VendorIfcQueryLevels(xferOut.data, sizeof(xferOut.data))) == 0)
+                resp.status = Response::ERR_FAILED;
+            break;
+
+        case Request::SUBCMD_WS2812_SET_PORT_LEVEL:
+            // set a single port level
+            {
+                // arguments are in WS2812SetPortLevel format
+                auto &a = curRequest.args.ws2812SetPortLevel;
+                if (auto *strip = WS2812::GetStrip(a.configIndex); strip == nullptr)
+                    resp.status = Response::ERR_BAD_PARAMS;
+                else
+                    strip->SetRGBW(a.ledNum, a.r, a.g, a.b, a.w);
+            }
+            break;
+
+        case Request::SUBCMD_WS2812_SET_PORT_LEVELS:
+            // set multiple port levels
+            if (auto *strip = WS2812::GetStrip(curRequest.args.argBytes[1]); strip != nullptr)
+            {
+                const uint8_t *p = xferIn.data;
+                const uint8_t *pEnd = p + xferIn.len;
+                for ( ; p + 5 < pEnd ; p += 6)
+                {
+                    int led = p[0] | (p[1] << 8);
+                    strip->SetRGBW(led, p[2], p[3], p[4], p[5]);
+                }
+            }
+            else
+                resp.status = Response::ERR_BAD_PARAMS;
+            break;
+
+        case Request::SUBCMD_WS2812_SET_PORT_RANGE_LEVELS:
+            // set a port levels for a contiguous range of port numbers
+            if (auto *strip = WS2812::GetStrip(curRequest.args.argBytes[1]); strip != nullptr && xferIn.len > 4)
+            {
+                const uint8_t *p = xferIn.data;
+                const uint8_t *pEnd = p + xferIn.len;
+                int led = GetUInt16(p);
+                int nPorts = GetUInt16(p);
+                for (int i = 0 ; i < nPorts && p + 3 < pEnd ; p += 4, ++led)
+                    strip->SetRGBW(led, p[0], p[1], p[2], p[3]);
+            }
+            else
+                resp.status = Response::ERR_BAD_PARAMS;
+            break;
+            
+
+        default:
+            resp.status = Response::ERR_BAD_SUBCMD;
+            break;
+        }
+        break;
+        
+    case Request::CMD_MX:
+        // DOF MX-related commands
+        switch (curRequest.args.argBytes[0])
+        {
+        case Request::SUBCMD_MX_QUERY_CONFIG:
+            // query descriptors
+            pXferOut = xferOut.data;
+            if ((resp.xferBytes = dofmx.VendorIfcQueryConfig(xferOut.data, sizeof(xferOut.data))) == 0)
+                resp.status = Response::ERR_FAILED;
+            break;
+
+        case Request::SUBCMD_MX_TEST:
+            // MX port test
+            dofmx.VendorIfcTestMode(curRequest.args.mxTest);
+            break;
+
+        case Request::SUBCMD_MX_CANCEL_TEST_MODE:
+            // cancel MX test mode
+            dofmx.VendorIfcCancelTestMode();
+            break;
+
+        default:
             resp.status = Response::ERR_BAD_SUBCMD;
             break;
         }

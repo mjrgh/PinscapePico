@@ -1,5 +1,5 @@
 // Pinscape Pico - USB Vendor Interface Protocol
-// Copyright 2024, 2025 Michael J Roberts / BSD-3-Clause license / NO WARRANTY
+// Copyright 2024, 2026 Michael J Roberts / BSD-3-Clause license / NO WARRANTY
 //
 // This file defines the protocol for our vendor interface, which we use
 // to expose configuration and control functions.
@@ -279,6 +279,9 @@ namespace PinscapePico
         // - Compiler version string: the name and version of the
         //   C++ compiler used to build the firmware, typically
         //   of the form "GNUC x.y.z".
+        //
+        // - DOF MX Unit Number; 30-39 if configured, 0 if not.
+        //   Sent as a decimal string.
         //
         // The hardware ID is a unique identifier for the physical Pico
         // unit, programmed permanently into ROM at the factory during the
@@ -996,12 +999,15 @@ namespace PinscapePico
         //   seconds if the application terminates abruptly.
         //
         // SUBCMD_OUTPUT_SET_DEVICE_PORT
+        // SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT
         //   Sets the level for a physical port.  This command can only
         //   be used when test mode is engaged, since it addresses the
         //   physical device ports directly, and the Output Manager will
         //   typically countermand any direct port setting within a few
         //   milliseconds if it's not disconnected via test mode.
-        //   Arguments are in args.outputDevPort.
+        //   Arguments are in args.outputDevPort.  For the _EXT version,
+        //   the portExt field is used instead of port, to allow for
+        //   device port numbers greater than 255.
         //
         // SUBCMD_OUTPUT_PWMWORKER_RESET
         // SUBCMD_OUTPUT_PWMWORKER_BOOTLOADER
@@ -1104,6 +1110,7 @@ namespace PinscapePico
         static const uint8_t SUBCMD_OUTPUT_TEST_MODE = 0x02;
         static const uint8_t SUBCMD_OUTPUT_SET_DEVICE_PORT = 0x03;
         static const uint8_t SUBCMD_OUTPUT_SET_NIGHT_MODE = 0x04;
+        static const uint8_t SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT = 0x05;
         static const uint8_t SUBCMD_OUTPUT_PWMWORKER_RESET = 0x70;
         static const uint8_t SUBCMD_OUTPUT_PWMWORKER_BOOTLOADER = 0x71;
         static const uint8_t SUBCMD_OUTPUT_QUERY_LOGICAL_PORTS = 0x81;
@@ -1232,7 +1239,9 @@ namespace PinscapePico
         // endpoints of the interval being measured.
         static const uint8_t CMD_SYNC_CLOCKS = 0x15;
 
-        // Miscellaneous debugging/troubleshooting functions
+        // Miscellaneous debugging/troubleshooting functions.  The first byte
+        // of the arguments is a sub-command code giving the specific query
+        // request:
         //
         // SUBCMD_DEBUG_I2C_BUS_SCAN
         //   Initiate an I2C bus scan on all configured buses.  The scan
@@ -1244,6 +1253,89 @@ namespace PinscapePico
         //
         static const uint8_t CMD_DEBUG = 0x16;
         static const uint8_t SUBCMD_DEBUG_I2C_BUS_SCAN = 0x01;
+
+        // WS2812 LED strip commands.  WS2812 strips are exposed through the
+        // regular output port mechanisms, but only as composite ports
+        // representing entire light strips.  These strips can scale to such
+        // large numbers of LEDs that it's not practical to represent the
+        // individual LEDs as ordinary DOF output ports.  These commands
+        // provide access to the internal details of the strips that are
+        // opaque in the regular output port representation.
+        //
+        // The first byte of the arguments is a sub-command code giving the
+        // specific query request:
+        //
+        // SUBCMD_WS2812_QUERY_DESCS
+        //   Query descriptors for the light strips.  The extra transfer
+        //   data in the reply provides a WS2812DescList header, followed
+        //   by an array of WS2812Desc items, describing the configured
+        //   WS2812 light strip devices.
+        //
+        // SUBCMD_WS2812_QUERY_PORT_LEVELS
+        //   Query the port levels for a single LED strip.  The second
+        //   argument byte (after the subcommand code) specifies the
+        //   configuration index of the strip to query.  The reply
+        //   consists of four bytes per LED, giving the R G B W levels
+        //   (in that order) for each port.  For standard RGB devices,
+        //   the W element is always 0.
+        //
+        // SUBCMD_WS2812_SET_PORT_LEVEL
+        //   Set a single port level, via a WS2812SetPortLevel arguments
+        //   struct.
+        //
+        // SUBCMD_WS2812_SET_PORT_LEVELS
+        //   Set one or more port levels.  The next byte of the arguments
+        //   after the subcommand code gives the configuration index of
+        //   the strip being addressed.  The port settings are in the extra
+        //   transfer data, which is formatted into blocks of 6 bytes per
+        //   port, with each element consisting of a UINT16 (little-endian)
+        //   port number, and one byte per color channel in R G B W order.
+        //   The W value is ignored for standard three-channel (RGB)
+        //   devices.
+        //
+        // SUBCMD_WS2812_SET_PORT_RANGE_LEVELS
+        //   Set one or more port levels over a contiguous range of ports.
+        //   The next byte of the arguments after the subcommand code gives
+        //   the configuration index of the strip being addressed, followed
+        //   by a UINT16 giving the first LED port number to update (starting
+        //   at 0), then a UINT16 giving the number of ports to update.  The
+        //   levels are specified in the extra transfer data, consisting of
+        //   one R G B W quartet (four bytes, in that order) per port.
+        //   
+        static const uint8_t CMD_WS2812 = 0x17;
+        static const uint8_t SUBCMD_WS2812_QUERY_DESCS = 0x01;
+        static const uint8_t SUBCMD_WS2812_QUERY_PORT_LEVELS = 0x02;
+        static const uint8_t SUBCMD_WS2812_SET_PORT_LEVEL = 0x03;
+        static const uint8_t SUBCMD_WS2812_SET_PORT_LEVELS = 0x04;
+        static const uint8_t SUBCMD_WS2812_SET_PORT_RANGE_LEVELS = 0x05;
+
+        // MX commands.  These commands provide access to the DOF "MX"
+        // configuration, which lets DOF address pixel-array devices (such as
+        // WS2812 LED strips or panels) as composite devices for displaying
+        // animated lighting effects.
+        //
+        // The first byte of the arguments is a sub-command code giving the
+        // specific query request:
+        //
+        // SUBCMD_MX_QUERY_CONFIG
+        //   Query the MX configuration data.  The reply extra transfer
+        //   data consists of an MXPortDescList header, followed by an array
+        //   of MXPortDesc structures, providing a readout of the user-defined
+        //   MX configuration.
+        //
+        // SUBCMD_MX_TEST
+        //   Test an MX device.  The request arguments are in the form of
+        //   the MXTest struct.
+        //
+        // SUBCMD_MX_CANCEL_TEST_MODE
+        //   Cancels test mode across all MX devices.  This is equivalent
+        //   to setting the test mode for all devices to 0 (cancel tests/
+        //   resume normal operation).  No additional arguments.
+        //
+        static const uint8_t CMD_MX = 0x18;
+        static const uint8_t SUBCMD_MX_QUERY_CONFIG = 0x01;
+        static const uint8_t SUBCMD_MX_TEST = 0x02;
+        static const uint8_t SUBCMD_MX_CANCEL_TEST_MODE = 0x03;
 
         // Length of the arguments union data, in bytes.  This is the number
         // of bytes of data in the arguments union that are actually used.
@@ -1347,9 +1439,10 @@ namespace PinscapePico
             } __PackedEnd outputTestMode;
 
             // Output device physical port arguments, for CMD_OUTPUTS + SUBCMD_OUTPUT_SET_DEVICE_PORT
+            // and SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT
             struct __PackedBegin OutputDevPort
             {
-                // subcommand - SUBCMD_OUTPUT_SET_DEVICE_PORT
+                // subcommand - SUBCMD_OUTPUT_SET_DEVICE_PORT, SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT
                 uint8_t subcmd;
                 
                 // Device type, as an OutputPortDesc::DEV_xxx constant
@@ -1363,7 +1456,8 @@ namespace PinscapePico
                 // order for the chip.  For 74HC595 daisy chains, the ports are numbered
                 // consecutively across the whole chain starting with 0 for the first port
                 // on the first chip in the chain (the "first" chip is the one directly
-                // connected to the Pico).
+                // connected to the Pico).  This member is ignored if the subcommand is
+                // SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT.
                 uint8_t port;
 
                 // PWM level to set.  This uses the physical device's PWM scale:
@@ -1381,6 +1475,22 @@ namespace PinscapePico
                 // Anything above the maximum level for the device will be clipped to
                 // the maximum.
                 uint16_t pwmLevel;
+
+                // Extended port number.  This is only used if the subcommand is set
+                // to SUBCMD_OUTPUT_SET_DEVICE_PORT_EXT.
+                //
+                // The original interface only allowed for an 8-bit port number.
+                // That was adequate for most of the originally supported devices;
+                // the only devices that could in princinple host more than 255 ports
+                // were the daisy-chainable devices, such as TLC5940 or 74HC595, and
+                // in practice such long chains are so rare that it just hasn't come
+                // up.  However, WS2812 light strips can easily have hundreds of
+                // LEDs, and since each LED represents three ports (for the three
+                // color channels), it's entirely possible to need well over 255
+                // ports for these devices.  This member allows access to higher port
+                // numbers.  If port is zero AND portExt is non-zero, it takes
+                // precedence over port.
+                uint32_t portExt;
 
             } __PackedEnd outputDevPort;
 
@@ -1405,6 +1515,54 @@ namespace PinscapePico
                 const static uint16_t DISABLE_FRAME_TRACKING = 0xFFFE;
                 
             } __PackedEnd timeSync;
+
+            // CMD_WS2812 + SUBCMD_WS2812_SET_PORT_LEVEL request arguments
+            struct __PackedBegin WS2812SetPortLevel
+            {
+                // subcommand code (SUBCMD_WS2812_SET_PORT_LEVEL)
+                uint8_t subcmd;
+
+                // configuration index of strip, starting at 0
+                uint8_t configIndex;
+
+                // LED number on the strip, starting at 0
+                uint16_t ledNum;
+
+                // RGBW values, as 8-bit PWM levels.  The W channel is ignored
+                // for standard three-channel (RGB) strips.
+                uint8_t r;
+                uint8_t g;
+                uint8_t b;
+                uint8_t w;
+            } __PackedEnd ws2812SetPortLevel;
+
+            // CMD_MX + SUBCMD_MX_TEST request arguments
+            struct __PackedBegin MXTest
+            {
+                // subcommand code (SMBCMD_MX_TEST)
+                uint8_t subcmd;
+
+                // Configuration index of the port to test
+                uint8_t configIndex;
+                
+                // Test mode:
+                //
+                //    0 = Cancel test mode, return to normal operation
+                //    1 = Set all pixels/LEDs to the specified RGB level
+                //    2 = Pulsate - fade between 0 and RGB level on a timer
+                //    3 = Scan mode: cycle through pixels in left-to-right, top-to-bottom
+                //        order on a timer, setting one port at a time to the specified
+                //        RGB level
+                //
+                uint8_t mode;
+
+                // Color setting.  Setting all levels to 0 cancels any test mode
+                // in progress and returns to normal operation.
+                uint8_t r;
+                uint8_t g;
+                uint8_t b;
+                
+            } __PackedEnd mxTest;
         } args;
     } __PackedEnd;
 
@@ -2406,6 +2564,8 @@ namespace PinscapePico
         // For all of the physical device types, this is the configuration index
         // of the chip.
         //
+        // For MX ports, this is MX configuration index.
+        //
         // For share group ports, this is an internal identifier for the share
         // group, as an arbitrary small integer value assigned during device
         // startup.  Since it's assigned during the configuration process, it's
@@ -2428,6 +2588,7 @@ namespace PinscapePico
         static const uint8_t DEV_TLC5947 = 10;    // TLC5947 serial-interface PWM controller port
         static const uint8_t DEV_SHAREGROUP = 11; // share group port
         static const uint8_t DEV_WS2812 = 12;     // WS2812 LED strip port (a single color channel of one LED)
+        static const uint8_t DEV_MX = 13;         // MX port (LED strip or array)
 
         // Device port.
         //
@@ -2477,6 +2638,20 @@ namespace PinscapePico
         // on the chip.  For daisy-chained devices, this is the total number of
         // ports in the whole chain.  The number of chips in the chain can be
         // inferred from (numPorts / numPortsPerChip).
+        //
+        // For addressable LED strips (WS2812), we DON'T expose each individual
+        // LED on the strip as a port.  Instead, we expose the ENTIRE STRIP as
+        // an RGB port triplet (or RGBW quarter, in the case of 4-color strips).
+        // This is in part because it's consistent with how DOF models LED
+        // strips, as composite devices where a single DOF port represents an
+        // entire LED strip.  It's also a practical necessity: these strips make
+        // it easy to attach hundreds or even thousands of individual LEDs to
+        // the Pico, so exposing them as individual ports in this query could
+        // easily exceed the message size limits of our protocol.  Most clients
+        // will want to give light strips a custom UI distinct from "scalar"
+        // devices, for similar reasons of scaling; a UI designed to show the
+        // ports of a 74HC595 daisy chain as separate entities probably doesn't
+        // translate directly to a strip with 500 LEDs.
         uint16_t numPorts;
 
         // Number of output ports PER CHIP.  For daisy chains (74HC595, TLC5940,
@@ -2980,4 +3155,134 @@ namespace PinscapePico
 
     } __PackedEnd;
     
+    // WS2812 descriptor list, for CMD_WS2812 + SUBCMD_WS2812_QUERY_DESCS.
+    // The reply starts with the WS2812DescList struct as a header, followed
+    // by a packed array of WS2812Desc structs, one per configured WS2812
+    // strip.  The descriptors are arranged in order of the JSON ws2812[]
+    // configuration records, so the array index for each element is its
+    // configuration index for addressing commands to the strip with other
+    // WS2812 subcommands.
+    struct __PackedBegin WS2812DescList
+    {
+        // size of this struct
+        uint16_t cb;
+
+        // number of WS2812Desc structs that follow
+        uint16_t numDescs;
+
+        // size of the WS2812 descriptor struct
+        uint16_t cbDesc;
+
+        // reserved/padding
+        uint16_t reserved0;
+    } __PackedEnd;
+
+    struct __PackedBegin WS2812Desc
+    {
+        // number of LEDs on the strip
+        uint16_t nLeds;
+
+        // GPIO port connected to DIN
+        uint8_t gpio;
+
+        // flags
+        uint8_t flags;
+        static const uint8_t F_PARALLEL_MODE = 0x01;  // device is in parallel mode
+
+        // Native device color format, as a 4-byte string.  The string is
+        // padded at the end with zero bytes, but it has NO NULL TERMINATION
+        // if it uses the full 4 bytes, as in "grbw".  Note that the number
+        // of color channels (3 or 4) is implicit in this value.
+        char format[4];
+
+        // bit rate in Hz
+        uint32_t bitRate;
+
+        // Configured refresh frequency in Hz.  The actual refresh rate
+        // might be lower, since the serial protocol imposes a limit on
+        // the refresh rate proportional to the number of LEDs.  The
+        // theoretical maximum rate can be determined as the inverse
+        // of ((nLeds * nColorChannels/bitRate) + 50us), which is the
+        // amount of time needed to complete one full transmission cycle
+        // on the serial protocol.
+        uint16_t refreshRate;
+        
+    } __PackedEnd;
+
+    // MX port descriptor list, for CMD_MX + SUBCMD_MX_QUERY_CONFIG.
+    // The reply starts with the MXPortDescList struct as a header, followed
+    // by a packed array of MXPortDesc structs, one per configured MX port.
+    // The descriptors are arranged in order of configuration index, so the
+    // array index for each element is its configuration index for addressing
+    // commands to the port with other MX subcommands.
+    struct __PackedBegin MXPortDescList
+    {
+        // size of this struct
+        uint16_t cb;
+
+        // number of MXPortDesc structs that follow
+        uint16_t numDescs;
+        
+        // size of the MXPortDesc descriptor struct
+        uint16_t cbDesc;
+        
+        // reserved/padding
+        uint16_t reserved0;
+    } __PackedEnd;
+
+    struct __PackedBegin MXPortDesc
+    {
+        // DOF interface - this is the DOF device interface where the port
+        // resides, in DOF's view.  This is entirely artificial, to allow
+        // the user to associate MX ports with a separate, virtual "WS2811"
+        // controller in the DOF Config Tool.  MX ports can just as well be
+        // associated with the main Pinscape Pico interface.  We offer the
+        // choice because it's traditional with other devices to treat MX
+        // controllers as a whole separate category, designated "WS2811"
+        // in the DOF Config Tool.
+        uint8_t dofIfc;
+        static const uint8_t IFC_PINSCAPE = 1;    // main Pinscape Pico device interface
+        static const uint8_t IFC_WS2811 = 2;      // separate virtual DOF WS2811 controller device
+
+        // DOF port number, starting at 1.  This port is relative to the
+        // interface specified by 'dofIfc'.
+        uint8_t dofPort;
+        
+        // width and height of the pixel grid
+        uint16_t width;
+        uint16_t height;
+
+        // DOF color format, as defined in FeedbackControllerProtocol.h
+        uint8_t dofColorFormat;
+
+        // DOF arrangement code, as defined in FeedbackControllerProtocol.h
+        uint8_t dofArrangement;
+
+        // Fading curve ID, as defined in FeedbackControllerProtocol.h
+        uint8_t fadingCurveID;
+
+        // Brightness, as a percentage from 0 to 100
+        uint8_t brightness;
+
+        // Configured refresh interval in miliseconds.  This is advisory only,
+        // to allow the host to avoid sending updates faster than the physical
+        // display cycle.  This isn't for Pinscape's sake; it won't do any
+        // harm on the Pinscape side if the host sends updates at whatever
+        // rate the host prefers.  This is purely to help the host reduce its
+        // own resource usage by artificially limiting its transmission rate.
+        // In some cases, the host might be able to transmit faster than this,
+        // but higher speeds might come at a cost, such as increased CPU load
+        // or other increased resource consumption.  But the host might be
+        // reluctant to artificially limit the rate out of concern that it
+        // would degrade the visual presentation.  This advises the host of
+        // the fastest rate that "matters" on the device side, so that the
+        // host knows that it can safely limit its rate accordingly without
+        // any reduction in display quality.
+        uint8_t refreshTime;
+
+        // reserved/padding
+        uint8_t reserved[5];
+
+    } __PackedEnd;
+
 } // end namespace PinscapePico

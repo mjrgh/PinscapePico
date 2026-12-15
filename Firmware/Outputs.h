@@ -94,10 +94,17 @@ public:
     // completed.
     static void AfterConfigure(JSONParser &json, std::function<void(JSONParser &json)> callback);
 
-    // Parse an output device configuration object.  jsonLocus is the JOSN
-    // config location to report in logged error messages; pinoutLabel is
-    // the name to report in host queries for the pin out diagram label
-    // for the item.
+    // Parse an output device configuration object.
+    //
+    // jsonLocus is the JOSN config location to report in logged error
+    // messages
+    //
+    // dofPortNum is the nominal DOF port where this device will appear
+    // in the feedback controller interface, starting at 1.  Pass -1 for
+    // internal devices that aren't directly exposed as DOF ports.
+    //
+    // pinoutLabel is the name to report in host queries for the pin out
+    // diagram label for the item.
     //
     // pwmDefault sets the default PWM mode for devices where PWM is
     // optional, such as GPIO ports.  If the JSON doesn't specify the PWM
@@ -109,7 +116,7 @@ public:
     // Returns nullptr if the definition is invalid.
     //
     static Device *ParseDevice(
-        const char *jsonLocus, const char *pinoutLabel,
+        const char *jsonLocus, int dofPortNum, const char *pinoutLabel,
         JSONParser &json, const JSONParser::Value *deviceVal,
         bool pwmDefault, bool allowBareGPIO);
 
@@ -509,6 +516,30 @@ public:
         virtual void Set(uint8_t level) override { }
         virtual uint8_t Get() const override { return 0; }
         virtual void Populate(PinscapePico::OutputPortDesc *desc) const override;
+    };
+
+    // MX device.  This is a placholder device for an outptus[] array
+    // slot corresponding to a DOF port assigned as an MX (LED strip)
+    // port.  MX devices are represented through the separate MX
+    // controller system (mx.h), and DOF accesses them through the
+    // separate MX commands in the USB protocol, but we still need a
+    // placeholder scalar device for the outputs array slot just in
+    // case anyone tries to access the slot through scalar commands.
+    // This placeholder isn't tied to any physical device.
+    class MXDev : public Device
+    {
+    public:
+        MXDev(int mxConfigIndex) : mxConfigIndex(mxConfigIndex) { }
+        virtual bool IsPWM() const override { return true; }
+        virtual const char *Name() const override { return "MX"; }
+        virtual const char *FullName(char *buf, size_t buflen) const override;
+        virtual void Set(uint8_t level) override { }
+        virtual uint8_t Get() const override { return 0; }
+        virtual void Populate(PinscapePico::OutputPortDesc *desc) const override;
+        
+        // configuration index of the underlying DOF MX port
+        // (DOFMX::ports index)
+        int mxConfigIndex;
     };
 
     // Share Group device.  This is a virtual device representing a pool

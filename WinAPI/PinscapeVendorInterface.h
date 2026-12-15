@@ -31,16 +31,16 @@
 // Another approach is to first enumerate Feedback Controller
 // interfaces, then use the hardware ID from that interface to
 // select a Vendor Interface to open.  That approach lets you
-// display more information to user to make an interactive device
-// selection.  That has the advantage that the Feedback Controller
-// interface can query device information in "shared" mode, without
-// the need for an exclusive WinUsb connection (as the vendor
-// interface requires).  The Vendor Interface enumerator can't
-// obtain any detail on the device beyond its Windows device path,
-// which isn't meaningful to a user and thus can't be used for
-// interactive device selection.  You can query the same identifier
-// information via the Vendor Interface, but only *after* opening
-// the WinUsb connection.
+// display more information to the user to prompt them to select
+// a device interactively.  That has the advantage that the
+// Feedback Controller interface can query device information in
+// "shared" mode, without the need for an exclusive WinUsb
+// connection (as the vendor interface requires).  The Vendor
+// Interface enumerator can't obtain any detail on the device
+// beyond its Windows device path, which isn't meaningful to a
+// user and thus can't be used for interactive device selection.
+// You can query the same identifier information via the Vendor
+// Interface, but only *after* opening the WinUsb connection.
 // 
 // Once you've opened the Vendor Interface object, you can use its
 // member functions to query information from the device, change
@@ -56,7 +56,7 @@
 // The term "vendor interface" is a USB-ism, describing a USB wire
 // protocol that's defined by the device manufacturer rather than
 // conforming to one of the pre-defined standard USB "classes", such
-// as HID, CRC, or mass storage.  Vendor interfaces are generally
+// as HID, CDC, or mass storage.  Vendor interfaces are generally
 // accessed on the host through mating kernel device drivers, but
 // Windows and Linux also both provide application-level (user mode)
 // access through "generic" USB drivers.  Windows provides a built-in
@@ -758,7 +758,7 @@ namespace PinscapePico
 			bool relayStateManual = false;
 			bool relayStateManualPulse = false;
 
-			// Curent IR command, as an index into the configured list
+			// Current IR command, as an index into the configured list
 			// of commands to send when a power-on transition occurs,
 			// starting at 0 for the first configured command.  This
 			// is only valid during the IR command send/wait states.
@@ -859,7 +859,7 @@ namespace PinscapePico
 		// Set the adjustable plunger settings.  These put the settings
 		// into effect immediately for the the live plunger readings, but
 		// don't save them to flash - they're stored only in volatile RAM
-		// on the Pico until explicitly commited via CommitPlungerSettings().
+		// on the Pico until explicitly committed via CommitPlungerSettings().
 		// This allows the user to experiment with different settings,
 		// observing their effects on the plunger readings and joystick
 		// inputs, before replacing previously saved settings.  The last
@@ -880,7 +880,7 @@ namespace PinscapePico
 		// calibration data previously saved on the host (which can be
 		// obtained from a QueryPlungerReading() request).  As with the
 		// adjustable settings, the calibration set by this request is 
-		// only stored in volatile RAM, until commited to flash via
+		// only stored in volatile RAM, until committed to flash via
 		// CommitPlungerSettings().
 		//
 		// Returns PinscapeResponse::OK on success, or an ERR_xxx code
@@ -1009,7 +1009,7 @@ namespace PinscapePico
 		// in the chain (the one directly connected to the Pico).
 		int SetPhysicalOutputPortLevel(
 			uint8_t deviceType, uint8_t configIndex,
-			uint8_t port, uint16_t pwmLevel);
+			uint32_t port, uint16_t pwmLevel);
 
 		// Query the output port configuration.  Populates a vector
 		// of output port descriptors, providing the list of logical
@@ -1055,6 +1055,19 @@ namespace PinscapePico
 		// descriptors from QueryOutputDeviceConfig(), so the
 		// association from ports to devices can be determined by
 		// traversing the lists in parallel.
+		//
+		// WS2812 LED strips get special treatment here.  The
+		// individual LEDs on a strip are not exposed as separate
+		// ports; instead, an entire LED strip is represented here
+		// by a single RGB port triplet (or an RGBW quartet, for
+		// four-channel strips).  Writing values to these ports
+		// sets the light level for all LEDs on the strip, and
+		// reading the ports simply returns the same values set
+		// through this API (that is, the ports don't provide any
+		// information on values set on the individual LEDs through
+		// other means, such as the DOF MX interface or the output
+		// manager interface).  More granular access to the LEDs
+		// is available via the xxxWS2812xxx functions below.
 		int QueryOutputDevicePortConfig(std::vector<PinscapePico::OutputDevPortDesc> &devicePorts);
 
 		// Query the logical output port levels.  Populates a
@@ -1076,6 +1089,85 @@ namespace PinscapePico
 		// feature that each GPIO port can be configured as a PWM
 		// or digital output, or as an input or output.
 		int QueryPhysicalOutputDeviceLevels(std::vector<PinscapePico::OutputDevLevel> &levels);
+
+		// WS2812 configuration item.  This represents one WS2812
+		// LED strip in the device configuration.
+		struct WS2812Config
+		{
+			// number LEDs
+			int nLeds = 0;
+
+			// GPIO port driving the strip's DIN
+			int gpio = -1;
+
+			// is the strip operating in parallel mode?
+			bool isParallelMode = false;
+
+			// Native color format for the serial protocol, with the
+			// letters 'r', 'g', and 'b' in order of the bits sent.
+			// For standard WS2812 strips, this is "grb", because the
+			// serial protocol transmits 8 bits for the green channel
+			// first, then 8 bits for the red channel, then 8 bits
+			// for the blue channel.
+			char format[5]{ 0 };
+
+			// serial protocol bit rate in Hz
+			int bitRate = 0;
+
+			// Configured refresh rate in Hz.  This is the rate
+			// specified by the user in the configuration.  The
+			// actual rate is limited by the serial protocol speed,
+			// so this cannot be relied upon as the true physical
+			// refresh rate.
+			int refreshRate = 0;
+		};
+
+		// Query the WS2812 LED strip configuration.  Populates
+		// the vector with descriptor structs for all of the
+		// configured LED strips, in order of configuration index.
+		// The vector index of each element is the same as its
+		// configuration index, for use in other API functions
+		// that take a configuration index argument to specify
+		// which strip to address.
+		int QueryWS2812Config(std::vector<WS2812Config> &config);
+
+		// Query the individual LED levels for a WS2812 strip.
+		// The strip is specified by configuration index, which
+		// is the same as the vector index in the vector obtained
+		// from QueryWS2812Config().
+		struct RGBW
+		{
+			uint8_t r;
+			uint8_t g;
+			uint8_t b;
+			uint8_t w;
+		};
+		int QueryWS2812PortLevels(int stripConfigIndex, std::vector<RGBW> &level);
+
+		// Set individual LED levels on a WS2812 strip
+		int SetWS2812PortLevels(int stripConfigIndex, 
+			const RGBW *level, int firstLed, int nLeds);
+
+		// Query the list of configured MX ports.  Populates the
+		// vector with all MX ports in the current configuration.
+		int QueryMXPortConfig(std::vector<MXPortConfig> &ports);
+
+		// MX test mode.  This puts a specified MX port in test
+		// mode, which lets the user exercise the LED layout by
+		// displaying preset patterns.
+		enum class MXTestMode
+		{
+			Normal = 0,		// cancel test mode, return to normal operation
+			All = 1,		// set all pixels in the grid to the specified color
+			Pulsate = 2,	// pulsate all pixels between OFF and the specified color
+			Scan = 3,		// scan mode: display the specified color on one pixel at
+							// a time, scanning across rows from left to right, top
+							// to bottom, advancing the scan position on a timer
+		};
+		int MXTest(int configIndex, MXTestMode mode, uint8_t r, uint8_t g, uint8_t b);
+
+		// Cancel MX test mode across all devices
+		int MXCancelTestMode();
 
 		// Set output test mode.  In test mode, the logical output
 		// ports are disconnected from the physical output ports,

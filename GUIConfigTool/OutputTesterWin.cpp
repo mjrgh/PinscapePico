@@ -36,6 +36,9 @@ OutputTesterWin::OutputTesterWin(HINSTANCE hInstance, std::shared_ptr<VendorInte
     hMenuBar = LoadMenu(hInstance, MAKEINTRESOURCE(ID_MENU_DEVICEWIN));
     hAccel = LoadAccelerators(hInstance, MAKEINTRESOURCE(ID_ACCEL_DEVICEWIN));
 
+    // load the MX test mode menu
+    mxTestModeMenu = LoadMenu(hInstance, MAKEINTRESOURCE(ID_DROPLIST_MXTESTMODE));
+
     // load bitmaps
     bmpAttrIcons = LoadBitmap(hInstance, MAKEINTRESOURCE(IDB_OUTPUT_ATTR_ICONS));
     BITMAP bmp;
@@ -110,6 +113,15 @@ void OutputTesterWin::QueryDeviceInfo()
             // advance the vector index
             ++idx;
         }
+
+        // query the MX port configuration
+        device->device->QueryMXPortConfig(mxPortDescs);
+
+        // query the WS2812 configuration
+        device->device->QueryWS2812Config(ws2812Descs);
+
+        // let the updater thread know how many WS2812 strips we have
+        static_cast<OutputTesterWin::UpdaterThread*>(updaterThread.get())->numWS2812 = ws2812Descs.size();
     }
 
     // build the device descriptor map, so that we can look up devices
@@ -150,13 +162,64 @@ void OutputTesterWin::QueryDeviceInfo()
         }
     }
 
-    // allocate sliders
-    logSlider.resize(portDescs.size());
+    // count MX ports that belong to the virtual WS2811 interface, since
+    // these are drawn in a separate section in the output window
+    numVirtualWS2811Ports = static_cast<int>(std::count_if(mxPortDescs.begin(), mxPortDescs.end(),
+        [](const MXPortConfig &mx) { return mx.ledWizEquiv == MXPortConfig::LedWizEquivType::WS2811; }));
+
+    // Allocate logical port sliders - one for each logical port, plus one
+    // for each virtual WS2811 port, plus two more for every MX port (since
+    // each MX port has three total, for R-G-B channels).
+    logSlider.resize(portDescs.size() + mxPortDescs.size()*2 + numVirtualWS2811Ports);
+    mxPortUI.resize(mxPortDescs.size());
+    int sliderIndex = 0;
+    for (int portNum = 0 ; portNum < static_cast<int>(portDescs.size()) ; ++portNum)
+    {
+        if (portDescs[portNum].devType == PinscapePico::OutputPortDesc::DEV_MX)
+        {
+            // MX port - three sliders - red/green/blue
+            mxPortUI[portDescs[portNum].devId].slider = &logSlider[sliderIndex];
+            for (int color = 0 ; color < 3 ; ++color, ++sliderIndex)
+            {
+                logSlider[sliderIndex].isMX = true;
+                logSlider[sliderIndex].mxConfigIndex = portDescs[portNum].devId;
+                logSlider[sliderIndex].portNum = portNum;
+            }
+        }
+        else
+        {
+            // ordinary port - one slider per port
+            logSlider[sliderIndex].isMX = false;
+            logSlider[sliderIndex].portNum = portNum;
+            ++sliderIndex;
+        }
+    }
+
+    // the remaining logSlider entries are for the virtual WS2811 ports
+    for (auto &mx : mxPortDescs)
+    {
+        if (mx.ledWizEquiv == MXPortConfig::LedWizEquivType::WS2811)
+        {
+            mxPortUI[mx.index].slider = &logSlider[sliderIndex];
+            for (int color = 0 ; color < 3 ; ++color, ++sliderIndex)
+            {
+                logSlider[sliderIndex].isMX = true;
+                logSlider[sliderIndex].mxConfigIndex = mx.index;
+                logSlider[sliderIndex].portNum = mx.dofPort;
+            }
+        }
+    }
+
+    // Allocate test sliders - one per device port
     testModeSlider.resize(numDevPorts);
 
     // initialize the logical port sliders with the current levels set on the device side
-    for (size_t i = 0, n = min(portLevels.size(), logSlider.size()); i < n ; ++i)
-        logSlider[i].level = portLevels[i].dofLevel;
+    auto *slider = logSlider.data();
+    for (size_t i = 0, n = min(portLevels.size(), logSlider.size()); i < n ; ++i, ++slider)
+    {
+        if (!slider->isMX)
+            slider->level = portLevels[slider->portNum].dofLevel;
+    }
 
     // initialize the test-mode sliders with device information
     {
@@ -267,8 +330,9 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
     };
 
     // get the color for a PWM level, 0-255
-    static const auto LevelFill = [](uint8_t level) { return RGB(0, level, 0); };
-    static const auto LevelText = [](uint8_t level) { return (level < 215 ? RGB(0xff, 0xff, 0xff) : RGB(0, 0, 0)); };
+    static const auto LevelFill = [](uint8_t level, int rgb = 1) { 
+        return rgb == 0 ? RGB(level, 0, 0) : rgb == 1 ? RGB(0, level, 0) : RGB(0, 0, level); };
+    static const auto LevelText = [](uint8_t level, int rgb) { return (level < 215 || rgb != 1 ? RGB(0xff, 0xff, 0xff) : RGB(0, 0, 0)); };
 
     // set up a DC for copying bitmaps
     CompatibleDC bdc(hdc);
@@ -329,7 +393,7 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
     {
         static const char *devName[] ={ 
             "Invalid", "Virtual", "Pico GPIO", "TLC59116", "TLC5940", "PCA9685", "PCA9555", "74HC595",
-            "ZBLaunch", "PWMWorker", "TLC5947", "ShareGroup", "WS2812"
+            "ZBLaunch", "PWMWorker", "TLC5947", "ShareGroup", "WS2812", "MX"
         };
         using PortDesc = PinscapePico::OutputPortDesc;
         switch (devType)
@@ -338,6 +402,7 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
         case PortDesc::DEV_ZBLAUNCH:
         case PortDesc::DEV_GPIO:
         case PortDesc::DEV_SHAREGROUP:
+        case PortDesc::DEV_MX:
             // these are unique devices, so don't include chain/chip information
             sprintf_s(buf, bufSize, "%s", devName[devType]);
             return devPort;
@@ -379,20 +444,13 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
             return devPort;
 
         case PortDesc::DEV_WS2812:
-            {
-                // we need the number of color channels per LED, which is in
-                // the device descriptor as "ports per chip"
-                int portsPerChip = GetDeviceDesc(PortDesc::DEV_WS2812, devId)->numPortsPerChip;
-
-                // show the strip number if more than one, and LED number on the strip
-                if (numWS2812 > 1)
-                    sprintf_s(buf, bufSize, "WS2812 %d LED %d", devId, devPort/portsPerChip);
-                else
-                    sprintf_s(buf, bufSize, "WS2812 LED %d", devPort/portsPerChip);
-
-                // figure the color channel within the LED (R=0, G=1, B=2, W=3)
-                return devPort & portsPerChip;
-            }
+            // WS2812 devices provide a single control channel set for the whole
+            // strip, so we don't show individual device ports
+            if (numWS2812 > 1)
+                sprintf_s(buf, bufSize, "WS2812 Strip %d", devId);
+            else
+                sprintf_s(buf, bufSize, "WS2812 Strip");
+            return devPort;
 
         default:
             sprintf_s(buf, bufSize, "Unknown(0x%02x)", devType);
@@ -414,6 +472,7 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
         case PortDesc::DEV_VIRTUAL:
         case PortDesc::DEV_ZBLAUNCH:
         case PortDesc::DEV_SHAREGROUP:
+        case PortDesc::DEV_MX:
             // no port information - just use the device name unchanged
             strcpy_s(buf, bufSize, devName);
             break;
@@ -533,14 +592,20 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
                 AdjustLayout();
             }
 
-            // draw the logical output port list header title
+            //
+            // draw the output section header box
+            //
             RECT hrc{ crc.left, yHeaderLeft, crc.left + cxPanel + cxScrollbar, yHeaderLeft + cyHeaderLeft };
-            FillRect(hdc, &hrc, HBrush(RGB(0xF0, 0xF0, 0xF0)));
             int y = hrc.top + 8;
-            y += hdc.DrawText(xPortCol, y, 1, boldFont, RGB(0x80, 0, 0x80), "Logical (DOF) Ports").cy;
 
-            // separator bar
-            DrawSeparator(crc.left, cxPanel + cxScrollbar, yHeaderRight + cyHeaderRight - 1);
+            // fill the title bar
+            COLORREF clrTitleBkg = HRGB(0xF0F0F0);
+            COLORREF clrTitleText = HRGB(0x800080);
+            FillRect(hdc, &hrc, HBrush(clrTitleBkg));
+
+            // draw the title
+            y += hdc.DrawText(xPortCol, y, 1, boldFont, clrTitleText, "Logical (DOF) Ports").cy;
+            DrawSeparator(crc.left, cxPanel + cxScrollbar, hrc.bottom - 1);
 
             // draw the column headers
             y = hrc.bottom - szBoldFont.cy - 4;
@@ -553,17 +618,112 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
             hdc.DrawText(xLevelCol3, y, 1, boldFont, RGB(0, 0, 0), "Out");
 
             // draw a PWM level box
-            auto DrawLevelBox = [this, &hdc](const RECT &rc, uint8_t level, uint8_t levelForColor, const char *format = "%d")
+            auto DrawLevelBox = [this, &hdc](const RECT &rc, uint8_t level, uint8_t levelForColor, const char *format = "%d", int rgb = 1)
             {
                 // fill and frame the rect
-                FillRect(hdc, &rc, HBrush(LevelFill(levelForColor)));
+                FillRect(hdc, &rc, HBrush(LevelFill(levelForColor, rgb)));
                 FrameRect(hdc, &rc, HBrush(RGB(0, 0, 0)));
 
                 // draw the level number centered in the box
                 char label[20];
                 sprintf_s(label, format, level);
                 SIZE sz = hdc.MeasureText(boldFont, label);
-                hdc.DrawText((rc.right + rc.left - sz.cx)/2, (rc.bottom + rc.top - sz.cy)/2, 1, boldFont, LevelText(levelForColor), label);
+                hdc.DrawText((rc.right + rc.left - sz.cx)/2, (rc.bottom + rc.top - sz.cy)/2, 1, boldFont, LevelText(levelForColor, rgb), label);
+            };
+
+            // position a slider
+            auto PositionSlider = [this, xSliderCol, &DrawSlider](LogSliderCtl &slider, int y)
+            {
+                slider.rcHit = { xSliderCol, y + 2, xSliderCol + cxSliderBar, y + cyOutput - 3 };
+                int xOnOff = slider.rcHit.right + cxOnOffMargin;
+                int yOnOff = (slider.rcHit.top + slider.rcHit.bottom - cyOnOff)/2;
+                slider.rcOnOff = { xOnOff, yOnOff, xOnOff + cxOnOff, yOnOff + cyOnOff };
+
+                DrawSlider(slider, static_cast<int>(&slider - &logSlider[0]));
+            };
+
+            // position and draw an MX port
+            auto PositionAndDrawMX = [this, &crc, &hrc, &hdc, xDevCol, xPortCol, xNameCol,
+                xSliderCol, xLevelCol, xLevelCol3, &GetDevPortName, &PositionSlider, &DrawLevelBox]
+                (MXPortUI &mx, MXPortConfig &config, RECT &rcPort, int portNum, const char *portName)
+            {
+                // set the port height
+                rcPort.bottom = rcPort.top + cyMXOutput - 1;
+
+                // get the three sliders for the port
+                auto *rSlider = mx.slider;
+                auto *gSlider = mx.slider + 1;
+                auto *bSlider = mx.slider + 2;
+
+                rSlider->rcNotional = { rcPort.left, rcPort.top, rcPort.right, rcPort.top + cyOutput - 1 };
+                gSlider->rcNotional = rSlider->rcNotional;
+                OffsetRect(&gSlider->rcNotional, 0, cyOutput);
+                bSlider->rcNotional = gSlider->rcNotional;
+                OffsetRect(&bSlider->rcNotional, 0, cyOutput);
+
+                // skip drawing if we're out of bounds
+                if (rcPort.bottom < crc.top + hrc.bottom || rcPort.top > crc.bottom - cyFooter)
+                {
+                    // clear the slider coordinates, as this slider isn't visible
+                    rSlider->rcHit = rSlider->rcOnOff = { 0,0,0,0 };
+                    gSlider->rcHit = gSlider->rcOnOff = { 0,0,0,0 };
+                    bSlider->rcHit = bSlider->rcOnOff = { 0,0,0,0 };
+
+                    // skip drawing
+                    return;
+                }
+
+                // start at left, with margins
+                int yTxt = (rcPort.top + rcPort.bottom - szBoldFont.cy)/2;
+
+                // draw the port number label and name
+                hdc.DrawTextF(xPortCol, yTxt, 1, boldFont, HRGB(0x000000), "#%d", portNum);
+                if (portName != nullptr)
+                {
+                    hdc.DrawTextF(xNameCol, yTxt, 1, mainFont, HRGB(0x000000),
+                        strlen(portName) > 14 ? "%-14.14s" : "%s", portName);
+                }
+
+                // draw the device port name
+                hdc.DrawText(xDevCol, yTxt - szMainFont.cy/2, 1, mainFont, HRGB(0x000000), "MX");
+                hdc.DrawTextF(xDevCol, yTxt + szMainFont.cy/2, 1, mainFont, HRGB(0x000000), "%d x %d", config.width, config.height);
+
+                // draw the test mode pseudo drop list
+                bool isHot = mxHotTestMode == static_cast<int>(&mx - mxPortUI.data());
+                int cyCombo = min(comboBoxTheme.dropButtonHeight + 6, szMainFont.cy + 6);
+                int yCombo = yTxt - (cyCombo - szMainFont.cy)/2;
+                mx.rcTestMode = { 
+                    xLevelCol - 20 - comboBoxTheme.dropButtonWidth - hdc.MeasureText(mainFont, "Pulsate").cx, yCombo,
+                    xLevelCol - 8,yCombo + cyCombo
+                };
+                comboBoxTheme.DrawBorder(hdc, &mx.rcTestMode, true, isHot && IsLButtonDown(), isHot);
+                comboBoxTheme.DrawArrow(hdc, &mx.rcTestMode, true, isHot && IsLButtonDown(), isHot);
+
+                static const char *testModeNames[]{ "Normal", "All", "Pulsate", "Scan" };
+                int testModeIdx = static_cast<unsigned int>(mx.testMode);
+                const char *testModeName = testModeIdx > 0 && testModeIdx < _countof(testModeNames) ? testModeNames[testModeIdx] : "All";
+                hdc.DrawTextF(mx.rcTestMode.left + 4, yTxt, 1,
+                    mainFont, HRGB(0x000000), testModeName);
+                hdc.DrawTextF(mx.rcTestMode.left - 4, yTxt, -1, mainFont, HRGB(0x000000), "Test Mode:");
+
+                // draw the level boxes
+                RECT rcLevel{ xLevelCol3, rcPort.top + 2, xLevelCol3 + 32, rcPort.top + cyOutput - 2 };
+                DrawLevelBox(rcLevel, rSlider->level, rSlider->level, "%d", 0);
+                OffsetRect(&rcLevel, 0, cyOutput);
+                DrawLevelBox(rcLevel, gSlider->level, gSlider->level, "%d", 1);
+                OffsetRect(&rcLevel, 0, cyOutput);
+                DrawLevelBox(rcLevel, bSlider->level, bSlider->level, "%d", 2);
+
+                // position the three sliders
+                PositionSlider(*rSlider, rcPort.top);
+                PositionSlider(*gSlider, rcPort.top + cyOutput);
+                PositionSlider(*bSlider, rcPort.top + cyOutput*2);
+
+                // draw the Red/Green/Blue labels on the sliders
+                yTxt = rcPort.top + (cyOutput - szBoldFont.cy)/2;
+                hdc.DrawTextF(xLevelCol3 - 4, yTxt, -1, boldFont, HRGB(0x800000), "Red");
+                hdc.DrawTextF(xLevelCol3 - 4, yTxt + cyOutput, -1, boldFont, HRGB(0x008000), "Green");
+                hdc.DrawTextF(xLevelCol3 - 4, yTxt + cyOutput*2, -1, boldFont, HRGB(0x000080), "Blue");
             };
 
             // draw the output ports
@@ -572,158 +732,226 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
             RECT rcPort{ crc.left, hrc.bottom - yScrollPorts, crc.left + cxPanel, hrc.bottom - yScrollPorts + cyOutput - 1 };
             const auto *pLevel = ut->portLevels.data();
             const auto *pDesc = portDescs.data();
+            int sliderIndex = 0;
+            int mxIndex = 0;
             for (unsigned int i = 0 ; i < ut->portLevels.size() && i < portDescs.size() ;
-                ++i, ++pLevel, ++pDesc, OffsetRect(&rcPort, 0, cyOutput))
+                ++i, ++pLevel, ++pDesc, OffsetRect(&rcPort, 0, rcPort.bottom - rcPort.top + 1))
             {
-                // get this row's slider control object
-                auto &slider = logSlider[i];
-
-                // set the slider area
-                slider.rcNotional = rcPort;
-
-                // skip drawing if we're out of bounds
-                if (rcPort.bottom < crc.top + hrc.bottom || rcPort.top > crc.bottom - cyFooter)
+                // note if this is an MX port
+                if (pDesc->devType == OutputPortDesc::DEV_MX)
                 {
-                    // clear the slider coordinates, as this slider isn't visible
-                    slider.rcHit = { 0,0,0,0 };
-                    slider.rcOnOff = { 0, 0, 0, 0 };
-
-                    // skip drawing
-                    continue;
-                }
-
-                // start at left, with margins
-                int yTxt = (rcPort.top + rcPort.bottom - szBoldFont.cy)/2;
-
-                // draw the port number label and name
-                hdc.DrawTextF(xPortCol, yTxt, 1, boldFont, RGB(0, 0, 0), "#%d", i+1);
-                if (i < portNames.size())
-                {
-                    const char *name = portNames[i].c_str();
-                    if (strlen(name) > 14)
-                        hdc.DrawTextF(xNameCol, yTxt, 1, mainFont, RGB(0, 0, 0), "%-14.14s...", name);
+                    // skip drawing if we're out of bounds
+                    auto &config = mxPortDescs[mxIndex];
+                    auto &mx = mxPortUI[mxIndex++];
+                    if (rcPort.top + cyMXOutput < crc.top + hrc.bottom || rcPort.top > crc.bottom - cyFooter)
+                    {
+                        // clear the slider coordinates, as this slider isn't visible
+                        auto *slider = &logSlider[sliderIndex];
+                        slider->rcHit = slider->rcOnOff = { 0, 0, 0, 0 }; ++slider;
+                        slider->rcHit = slider->rcOnOff = { 0, 0, 0, 0 }; ++slider;
+                        slider->rcHit = slider->rcOnOff = { 0, 0, 0, 0 }; ++slider;
+                        mx.rcTestMode = { 0, 0, 0, 0 };
+                    }
                     else
-                        hdc.DrawTextF(xNameCol, yTxt, 1, mainFont, RGB(0, 0, 0), "%s", name);
-                }
-
-                // draw the device port name
-                char devDesc[40];
-                GetDevPortName(devDesc, _countof(devDesc), pDesc->devType, pDesc->devId, pDesc->devPort);
-                hdc.DrawText(xDevCol, yTxt, 1, mainFont, RGB(0, 0, 0), devDesc);
-
-                // draw the attribute icons
-                POINT ptAttrs{ xAttrCol, (rcPort.top + rcPort.bottom - cyAttrIcons)/2 };
-                bdc.Select(bmpAttrIcons);
-                auto DrawAttrIcon =[this, &hdc, &ptAttrs, pDesc, &bdc, &newIconTips](
-                    int iconIndex, unsigned int flagBit, const char *text)
-                {
-                    // each icon takes up two cells in the image - one for ON, one for off
-                    int bmpPixOffset = cxAttrIcons * iconIndex * 2;
-
-                    // select the ON or OFF icon - the ON icon is first, the OFF icon is the next cell to the right
-                    bool isOn = ((pDesc->flags & flagBit) != 0);
-                    if (!isOn)
-                        bmpPixOffset += cxAttrIcons;
-
-                    // draw the cell
-                    BitBlt(hdc, ptAttrs.x, ptAttrs.y, cxAttrIcons, cyAttrIcons,
-                        bdc, bmpPixOffset, 0, SRCCOPY);
-
-                    // add a tooltip
-                    newIconTips.emplace_back(ptAttrs, cxAttrIcons, cyAttrIcons, isOn ? text : text + strlen(text) + 1);
-
-                    // advance the drawing position
-                    ptAttrs.x += cxAttrIcons;
-                };
-                DrawAttrIcon(0, pDesc->F_GAMMA, "Gamma Correction Enabled\0No Gamma Correction");
-                DrawAttrIcon(1, pDesc->F_NOISY, "Noisy Device (disabled in Night Mode)\0Normal device, not affected by Night Mode");
-                DrawAttrIcon(2, pDesc->F_INVERTED, "Inverted Polarity/Active Low Output\0Normal Active-High Output");
-                DrawAttrIcon(3, pDesc->F_FLIPPERLOGIC, "Flipper Logic Enabled\0Flipper Logic timers not used on this port");
-                DrawAttrIcon(4, pDesc->F_COMPUTED, "Computed-Value Output Port\0Normal Host-Controlled Output");
-
-                // draw the level boxes (Host, Calc, Out)
-                RECT rcLevel{ xLevelCol, rcPort.top + 2, xLevelCol + 32, rcPort.bottom - 2 };
-                if ((pLevel->lwState & pLevel->LWSTATE_MODE) != 0)
-                {
-                    // LedWiz port mode.  The LedWiz state has two orthogonal components:
-                    // the On/Off state, and the "profile", which is either a PWM brightness
-                    // level from 0 to 48 (in linear units of 1/48 duty cycle), or one of
-                    // four special waveform codes: 129=sawtooth, 130=blink, 131=on/fade out,
-                    // 132=fade in/on.  
-                    //
-                    // To visualize the two axes in the little box we have, draw the profile
-                    // code as a number as usual, but superimpose it over a black background
-                    // if the On/Off state is Off, otherwise translate the profile level to
-                    // a color on our usual 0-255 scale.  For the waveform codes, draw an
-                    // icon representing the waveform, using distinct icons for On and Off
-                    // states.
-                    bool on = (pLevel->lwState & pLevel->LWSTATE_ON) != 0;
-                    if (pLevel->lwProfile <= 49)
                     {
-                        // 0-48 = PWM duty cycle in units of 1/48 duty cycle; 49 = 100%
-                        
-                        // Figure the fill color:
-                        //    ON  -> rescale 0..48 to 0..255, rescale 49 to 255
-                        //    OFF -> black background
-                        uint8_t dofEquivLevel = on ? (pLevel->lwProfile == 49 ? 255 : (pLevel->lwProfile*255 + 24)/48) : 0x00;
-
-                        // draw the level box, showing the LedWiz profile value as the level number
-                        DrawLevelBox(rcLevel, pLevel->lwProfile, dofEquivLevel, "L%d");
+                        // set up the MX port
+                        const char *portName = i < sizeof(portName) ? portNames[i].c_str() : nullptr;
+                        PositionAndDrawMX(mx, config, rcPort, i + 1, portName);
                     }
-                    else if (pLevel->lwProfile >= 129 && pLevel->lwProfile <= 132)
-                    {
-                        // Draw the appropriate icon.  The icons are arranged in a cell
-                        // matrix, two rows of four columns:
-                        //
-                        //   129 Off | 130 Off | 131 Off | 132 Off
-                        //   129 On  | 130 On  | 131 On  | 132 On
-                        //
-                        int xCell = (pLevel->lwProfile - 129) * cxLedWizWaveIcons;
-                        int yCell = on ? cyLedWizWaveIcons : 0;
 
-                        // fill the cell with the appropriate background color
-                        FillRect(hdc, &rcLevel, HBrush(HRGB(on ? 0x00FF00 : 0x000000)));
-
-                        // draw the icon centered in the available space
-                        bdc.Select(bmpLedWizWaveIcons);
-                        int w = rcLevel.right - rcLevel.left;
-                        int h = rcLevel.bottom - rcLevel.top;
-                        int wBlt = min(cxLedWizWaveIcons, w);
-                        int hBlt = min(cyLedWizWaveIcons, h);
-                        BitBlt(hdc, rcLevel.left + max(0, (w - cxLedWizWaveIcons)/2), rcLevel.top + max(0, (h - cyLedWizWaveIcons)/2), wBlt, hBlt,
-                            bdc, xCell + max(0, (cxLedWizWaveIcons - w)/2), yCell + max(0, (cyLedWizWaveIcons - h)/2), SRCCOPY);
-
-                        // draw the frame outline
-                        FrameRect(hdc, &rcLevel, HBrush(RGB(0, 0, 0)));
-                    }
+                    // this consumes three sliders, for the red, green, and blue channels
+                    sliderIndex += 3;
                 }
                 else
                 {
-                    // normal DOF port mode - just draw the 0-255 DOF PWM level number
-                    DrawLevelBox(rcLevel, pLevel->dofLevel, pLevel->dofLevel);
+                    // set the port height
+                    rcPort.bottom = rcPort.top + cyOutput - 1;
+
+                    // set the slider area - always use the standard port height for this area
+                    auto &slider = logSlider[sliderIndex++];
+                    slider.rcNotional = rcPort;
+
+                    // skip drawing if we're out of bounds
+                    if (rcPort.bottom < crc.top + hrc.bottom || rcPort.top > crc.bottom - cyFooter)
+                    {
+                        // clear the slider coordinates, as this slider isn't visible
+                        slider.rcHit = { 0,0,0,0 };
+                        slider.rcOnOff = { 0, 0, 0, 0 };
+
+                        // skip drawing
+                        continue;
+                    }
+
+                    // start at left, with margins
+                    int yTxt = (rcPort.top + rcPort.bottom - szBoldFont.cy)/2;
+
+                    // draw the port number label and name
+                    hdc.DrawTextF(xPortCol, yTxt, 1, boldFont, RGB(0, 0, 0), "#%d", i+1);
+                    if (i < portNames.size())
+                    {
+                        const char *name = portNames[i].c_str();
+                        if (strlen(name) > 14)
+                            hdc.DrawTextF(xNameCol, yTxt, 1, mainFont, RGB(0, 0, 0), "%-14.14s...", name);
+                        else
+                            hdc.DrawTextF(xNameCol, yTxt, 1, mainFont, RGB(0, 0, 0), "%s", name);
+                    }
+
+                    // draw the device port name
+                    char devDesc[40];
+                    GetDevPortName(devDesc, _countof(devDesc), pDesc->devType, pDesc->devId, pDesc->devPort);
+                    hdc.DrawText(xDevCol, yTxt, 1, mainFont, RGB(0, 0, 0), devDesc);
+
+                    // draw the attribute icons
+                    POINT ptAttrs{ xAttrCol, (rcPort.top + rcPort.bottom - cyAttrIcons)/2 };
+                    bdc.Select(bmpAttrIcons);
+                    auto DrawAttrIcon =[this, &hdc, &ptAttrs, pDesc, &bdc, &newIconTips](
+                        int iconIndex, unsigned int flagBit, const char *text)
+                    {
+                        // each icon takes up two cells in the image - one for ON, one for off
+                        int bmpPixOffset = cxAttrIcons * iconIndex * 2;
+
+                        // select the ON or OFF icon - the ON icon is first, the OFF icon is the next cell to the right
+                        bool isOn = ((pDesc->flags & flagBit) != 0);
+                        if (!isOn)
+                            bmpPixOffset += cxAttrIcons;
+
+                        // draw the cell
+                        BitBlt(hdc, ptAttrs.x, ptAttrs.y, cxAttrIcons, cyAttrIcons,
+                            bdc, bmpPixOffset, 0, SRCCOPY);
+
+                        // add a tooltip
+                        newIconTips.emplace_back(ptAttrs, cxAttrIcons, cyAttrIcons, isOn ? text : text + strlen(text) + 1);
+
+                        // advance the drawing position
+                        ptAttrs.x += cxAttrIcons;
+                    };
+                    DrawAttrIcon(0, pDesc->F_GAMMA, "Gamma Correction Enabled\0No Gamma Correction");
+                    DrawAttrIcon(1, pDesc->F_NOISY, "Noisy Device (disabled in Night Mode)\0Normal device, not affected by Night Mode");
+                    DrawAttrIcon(2, pDesc->F_INVERTED, "Inverted Polarity/Active Low Output\0Normal Active-High Output");
+                    DrawAttrIcon(3, pDesc->F_FLIPPERLOGIC, "Flipper Logic Enabled\0Flipper Logic timers not used on this port");
+                    DrawAttrIcon(4, pDesc->F_COMPUTED, "Computed-Value Output Port\0Normal Host-Controlled Output");
+
+                    // draw the level boxes
+                    RECT rcLevel{ xLevelCol, rcPort.top + 2, xLevelCol + 32, rcPort.bottom - 2 };
+                    if ((pLevel->lwState & pLevel->LWSTATE_MODE) != 0)
+                    {
+                        // LedWiz port mode.  The LedWiz state has two orthogonal components:
+                        // the On/Off state, and the "profile", which is either a PWM brightness
+                        // level from 0 to 48 (in linear units of 1/48 duty cycle), or one of
+                        // four special waveform codes: 129=sawtooth, 130=blink, 131=on/fade out,
+                        // 132=fade in/on.  
+                        //
+                        // To visualize the two axes in the little box we have, draw the profile
+                        // code as a number as usual, but superimpose it over a black background
+                        // if the On/Off state is Off, otherwise translate the profile level to
+                        // a color on our usual 0-255 scale.  For the waveform codes, draw an
+                        // icon representing the waveform, using distinct icons for On and Off
+                        // states.
+                        bool on = (pLevel->lwState & pLevel->LWSTATE_ON) != 0;
+                        if (pLevel->lwProfile <= 49)
+                        {
+                            // 0-48 = PWM duty cycle in units of 1/48 duty cycle; 49 = 100%
+
+                            // Figure the fill color:
+                            //    ON  -> rescale 0..48 to 0..255, rescale 49 to 255
+                            //    OFF -> black background
+                            uint8_t dofEquivLevel = on ? (pLevel->lwProfile == 49 ? 255 : (pLevel->lwProfile*255 + 24)/48) : 0x00;
+
+                            // draw the level box, showing the LedWiz profile value as the level number
+                            DrawLevelBox(rcLevel, pLevel->lwProfile, dofEquivLevel, "L%d");
+                        }
+                        else if (pLevel->lwProfile >= 129 && pLevel->lwProfile <= 132)
+                        {
+                            // Draw the appropriate icon.  The icons are arranged in a cell
+                            // matrix, two rows of four columns:
+                            //
+                            //   129 Off | 130 Off | 131 Off | 132 Off
+                            //   129 On  | 130 On  | 131 On  | 132 On
+                            //
+                            int xCell = (pLevel->lwProfile - 129) * cxLedWizWaveIcons;
+                            int yCell = on ? cyLedWizWaveIcons : 0;
+
+                            // fill the cell with the appropriate background color
+                            FillRect(hdc, &rcLevel, HBrush(HRGB(on ? 0x00FF00 : 0x000000)));
+
+                            // draw the icon centered in the available space
+                            bdc.Select(bmpLedWizWaveIcons);
+                            int w = rcLevel.right - rcLevel.left;
+                            int h = rcLevel.bottom - rcLevel.top;
+                            int wBlt = min(cxLedWizWaveIcons, w);
+                            int hBlt = min(cyLedWizWaveIcons, h);
+                            BitBlt(hdc, rcLevel.left + max(0, (w - cxLedWizWaveIcons)/2), rcLevel.top + max(0, (h - cyLedWizWaveIcons)/2), wBlt, hBlt,
+                                bdc, xCell + max(0, (cxLedWizWaveIcons - w)/2), yCell + max(0, (cyLedWizWaveIcons - h)/2), SRCCOPY);
+
+                            // draw the frame outline
+                            FrameRect(hdc, &rcLevel, HBrush(RGB(0, 0, 0)));
+                        }
+                    }
+                    else
+                    {
+                        // normal DOF port mode - just draw the 0-255 DOF PWM level number
+                        DrawLevelBox(rcLevel, pLevel->dofLevel, pLevel->dofLevel);
+                    }
+
+                    OffsetRect(&rcLevel, xLevelCol2 - xLevelCol, 0);
+
+                    DrawLevelBox(rcLevel, pLevel->calcLevel, pLevel->calcLevel);
+                    OffsetRect(&rcLevel, xLevelCol3 - xLevelCol2, 0);
+
+                    DrawLevelBox(rcLevel, pLevel->outLevel, pLevel->outLevel);
+                    OffsetRect(&rcLevel, xLevelCol3 - xLevelCol2, 0);
+
+                    // figure the slider control's screen coordinates
+                    PositionSlider(slider, rcPort.top);
                 }
 
-                OffsetRect(&rcLevel, xLevelCol2 - xLevelCol, 0);
-
-                DrawLevelBox(rcLevel, pLevel->calcLevel, pLevel->calcLevel);
-                OffsetRect(&rcLevel, xLevelCol3 - xLevelCol2, 0);
-
-                DrawLevelBox(rcLevel, pLevel->outLevel, pLevel->outLevel);
-                OffsetRect(&rcLevel, xLevelCol3 - xLevelCol2, 0);
-
-                // figure the slider control's screen coordinates
-                int xSlider = rcLevel.left;
-                slider.rcHit = { xSlider, rcPort.top + 2, xSlider + cxSliderBar, rcPort.bottom - 2 };
-                int xOnOff = slider.rcHit.right + cxOnOffMargin;
-                int yOnOff = (slider.rcHit.top + slider.rcHit.bottom - cyOnOff)/2;
-                slider.rcOnOff = { xOnOff, yOnOff, xOnOff + cxOnOff, yOnOff + cyOnOff };
-
-                // draw it
-                DrawSlider(slider, i);
-
-                // separator
+                // draw the separator
                 MoveToEx(hdc, rcPort.left, rcPort.bottom, NULL);
                 LineTo(hdc, rcPort.right, rcPort.bottom);
+            }
+
+            // If there's a virtual MX device, draw that
+            if (numVirtualWS2811Ports != 0)
+            {
+                // draw the header section
+                RECT hrc2 = { hrc.left, rcPort.top, hrc.right, rcPort.top + cyMXHeader };
+                FillRect(hdc, &hrc2, HBrush(clrTitleBkg));
+                y = hrc2.top + 8;
+                y += hdc.DrawText(xPortCol, y, 1, boldFont, clrTitleText, "Virtual WS2811 (DOF MX) Controller Ports").cy;
+                DrawSeparator(crc.left, cxPanel + cxScrollbar, hrc2.bottom - 1);
+
+                // draw the ports
+                OffsetRect(&rcPort, 0, cyMXHeader);
+                rcPort.bottom = rcPort.top + cyMXOutput - 1;
+                for (unsigned int i = 0 ; i < mxPortDescs.size() ; ++i)
+                {
+                    // only draw the virtual WS2811 ports
+                    auto &mx = mxPortDescs[i];
+                    if (mx.ledWizEquiv == MXPortConfig::LedWizEquivType::WS2811)
+                    {
+                        // skip drawing if we're out of bounds
+                        if (rcPort.top + cyMXOutput < crc.top + hrc.bottom || rcPort.top > crc.bottom - cyFooter)
+                        {
+                            // clear the slider coordinates, as this slider isn't visible
+                            auto *slider = &logSlider[sliderIndex];
+                            slider->rcHit = slider->rcOnOff = { 0, 0, 0, 0 }; ++slider;
+                            slider->rcHit = slider->rcOnOff = { 0, 0, 0, 0 }; ++slider;
+                            slider->rcHit = slider->rcOnOff = { 0, 0, 0, 0 }; ++slider;
+                            mxPortUI[i].rcTestMode = { 0, 0, 0, 0 };
+                        }
+                        else
+                        {
+                            // draw the port
+                            PositionAndDrawMX(mxPortUI[i], mx, rcPort, mx.dofPort, nullptr);
+
+                            // draw the separator
+                            MoveToEx(hdc, rcPort.left, rcPort.bottom, NULL);
+                            LineTo(hdc, rcPort.right, rcPort.bottom);
+                        }
+                        // advance vertically
+                        OffsetRect(&rcPort, 0, cyMXOutput);
+                    }
+                }
             }
             SelectClipRgn(hdc, NULL);
 
@@ -793,7 +1021,7 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
                     sprintf_s(levelLabel, "%d", level);
                 SIZE sz = hdc.MeasureText(boldFont, levelLabel);
                 hdc.DrawText((rc.left + rc.right - sz.cx)/2, (rc.bottom + rc.top - sz.cy)/2, 1,
-                    boldFont, LevelText(level8), levelLabel);
+                    boldFont, LevelText(level8, 1), levelLabel);
             };
 
             // draw the device ports
@@ -803,50 +1031,147 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
             auto itLevel = ut->devLevels.begin();
             for (int idx = 0 ; itDesc != deviceDescs.end() && itLevel != ut->devLevels.end() ; ++itDesc, ++idx)
             {
-                // show each port for this device
-                for (int port = 0 ; port < itDesc->numPorts && itPort != devicePortDescs.end() ; ++port, ++itLevel, ++itPort)
+                // draw according to the device type
+                switch (itDesc->devType)
                 {
-                    // For port 0, and the start of each port on the chip, label 
-                    // a new chip section.  Otherwise, start a new row every 8 ports.
-                    if ((port % itDesc->numPortsPerChip) == 0)
+                case OutputPortDesc::DEV_WS2812:
+                    // add vertical spacing, except at the first entry
+                    if (itDesc->configIndex < ws2812Descs.size() && itDesc->configIndex < ut->ws2812Status.size())
                     {
-                        // add spacing, except at the first entry
+                        auto &w = ws2812Descs[itDesc->configIndex];
+                        auto &l = ut->ws2812Status[itDesc->configIndex];
+
+                        // add vertical spacing on the first element
                         if (idx != 0)
+                            y += cyPortBox + 12;
+
+                        // draw the label
+                        char devName[40];
+                        GetDevName(devName, sizeof(devName), itDesc->devType, itDesc->configIndex, 0);
+                        SIZE sz = hdc.DrawText(x0, y, 1, boldFont, HRGB(0x000000), devName);
+                        hdc.DrawTextF(x0 + sz.cx + 6, y, 1, mainFont, HRGB(0x000000), "%d LED%s, %s",
+                            w.nLeds, w.nLeds == 1 ? "" : "s", strnlen(w.format, 3) == 4 ? "32-bit RGBW" : "24-bit RGB");
+
+                        // draw the light strip LEDs
+                        x = x0;
+                        y += sz.cy + 2;
+                        const int cxOuter = 16, cyOuter = 16;
+                        RECT rcOuter{ x0, y, x0 + cxOuter, y + cyOuter };
+                        RECT rcInner = rcOuter;
+                        InsetRect(&rcInner, 2, 2);
+                        HBrush blackBrush(HRGB(0x000000));
+                        HBrush whiteBrush(HRGB(0xFFFFFF));
+                        auto *pLevel = l.levels.data();
+                        int n = min(w.nLeds, static_cast<int>(l.levels.size()));
+                        int nLevels = static_cast<int>(l.levels.size());
+                        int cxScroll = GetSystemMetrics(SM_CXVSCROLL);
+                        for (int i = 0 ; i < n ; ++i, ++pLevel)
+                        {
+                            // Inverse gamma table, for mapping apparent LED brightness to screen
+                            // color level.  Monitors are typically gamma-corrected, while WS2812
+                            // devices are not, so LEDs at low duty cycles look quite a lot brighter
+                            // than the screen color at the same nominal RGB level.  To make the
+                            // screen colors look closer to the physical LED appearance, apply an
+                            // inverse gamma curve to the PWM level before drawing.
+                            static const uint8_t gamma[] = {
+                                  0,   3,   6,   8,  11,  14,  16,  19,  22,  24,  27,  30,  32,  35,  37,  40,
+                                 42,  45,  47,  50,  52,  55,  57,  59,  62,  64,  66,  69,  71,  73,  75,  78,
+                                 80,  82,  84,  86,  88,  91,  93,  95,  97,  99, 101, 103, 105, 107, 109, 111,
+                                113, 115, 117, 118, 120, 122, 124, 126, 128, 129, 131, 133, 135, 136, 138, 140,
+                                141, 143, 145, 146, 148, 150, 151, 153, 154, 156, 157, 159, 160, 162, 163, 165,
+                                166, 168, 169, 170, 172, 173, 174, 176, 177, 178, 180, 181, 182, 183, 185, 186,
+                                187, 188, 189, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 203, 204,
+                                205, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 216, 217, 218,
+                                219, 220, 220, 221, 222, 223, 223, 224, 225, 226, 226, 227, 228, 228, 229, 230,
+                                230, 231, 231, 232, 233, 233, 234, 234, 235, 235, 236, 236, 237, 237, 238, 238,
+                                239, 239, 240, 240, 241, 241, 242, 242, 242, 243, 243, 244, 244, 244, 245, 245,
+                                245, 246, 246, 246, 247, 247, 247, 248, 248, 248, 248, 249, 249, 249, 249, 250,
+                                250, 250, 250, 251, 251, 251, 251, 251, 252, 252, 252, 252, 252, 252, 252, 253,
+                                253, 253, 253, 253, 253, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254,
+                                254, 254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                            };
+                            uint8_t r = gamma[pLevel->r];
+                            uint8_t g = gamma[pLevel->g];
+                            uint8_t b = gamma[pLevel->b];
+
+                            // in addition, LED blue is much brighter than screen blue, so pump up the
+                            // blue luminosity by adding some red and green
+                            r = static_cast<uint8_t>(min(r + b/3, 255));
+                            g = static_cast<uint8_t>(min(g + b/3, 255));
+
+                            // build the RGB color
+                            COLORREF color = RGB(r, g, b);
+
+                            // advance to the next line if we hit the right edge of the client area
+                            if (rcOuter.right > crc.right - cxScroll)
+                            {
+                                int dx = x0 - rcOuter.left;
+                                int dy = cyOuter + 1;
+                                OffsetRect(&rcInner, dx, dy);
+                                OffsetRect(&rcOuter, dx, dy);
+                                y += dy;
+                            }
+
+                            // draw the strip background (black), LED color fill, and LED frame (white)
+                            FillRect(hdc, &rcOuter, blackBrush);
+                            FillRect(hdc, &rcInner, HBrush(color));
+                            FrameRect(hdc, &rcInner, whiteBrush);
+
+                            // advance horizontally to the next LED position
+                            OffsetRect(&rcOuter, cxOuter, 0);
+                            OffsetRect(&rcInner, cxOuter, 0);
+                        }
+                    }
+                    break;
+
+                default:
+                    // For all other devices, draw a level box for each port
+                    for (int port = 0 ; port < itDesc->numPorts && itPort != devicePortDescs.end() ; ++port, ++itLevel, ++itPort)
+                    {
+                        // For port 0, and the start of each port on the chip, label 
+                        // a new chip section.  Otherwise, start a new row every 8 ports.
+                        if ((port % itDesc->numPortsPerChip) == 0)
+                        {
+                            // add vertical spacing, except at the first entry
+                            if (idx != 0)
+                            {
+                                x = x0;
+                                y += cyPortBox + 12;
+                            }
+
+                            // show the label
+                            char devName[40];
+                            GetDevName(devName, sizeof(devName), itDesc->devType, itDesc->configIndex, port);
+                            SIZE sz = hdc.DrawText(x, y, 1, boldFont, HRGB(0x000000), devName);
+
+                            // add the Update Firmware button if this is a PWMWorker Pico
+                            if (itDesc->devType == OutputPortDesc::DEV_PWMWORKER)
+                            {
+                                int xb = x + sz.cx + 16;
+                                const char *label = "Update Firmware";
+                                SIZE szb = hdc.MeasureText(boldFont, label);
+                                RECT rcb{ xb, y, xb + szb.cx, y + szb.cy };
+                                hdc.DrawText(xb, y, 1, boldFont, IsClientRectHot(rcb) ? HRGB(0xA000A0) : HRGB(0x00000FF), label);
+
+                                // add the button tracker
+                                workerUpdateButtons.emplace_back(rcb, itDesc->configIndex);
+                            }
+
+                            y += sz.cy + 4;
+                        }
+                        else if ((port % 8) == 0)
                         {
                             x = x0;
-                            y += cyPortBox + 12;
+                            y += cyPortBox + 4;
                         }
 
-                        // show the label
-                        char devName[40];
-                        GetDevName(devName, sizeof(devName), itDesc->devType, itDesc->configIndex, port);
-                        SIZE sz = hdc.DrawText(x, y, 1, boldFont, HRGB(0x000000), devName);
-
-                        // add the Update Firmware button if this is a PWMWorker Pico
-                        if (itDesc->devType == OutputPortDesc::DEV_PWMWORKER)
-                        {
-                            int xb = x + sz.cx + 16;
-                            const char *label = "Update Firmware";
-                            SIZE szb = hdc.MeasureText(boldFont, label);
-                            RECT rcb{ xb, y, xb + szb.cx, y + szb.cy };
-                            hdc.DrawText(xb, y, 1, boldFont, IsClientRectHot(rcb) ? HRGB(0xA000A0) : HRGB(0x00000FF), label);
-
-                            // add the button tracker
-                            workerUpdateButtons.emplace_back(rcb, itDesc->configIndex);
-                        }
-
-                        y += sz.cy + 4;
+                        // draw the port
+                        DrawDevPort(itDesc->devType, port % itDesc->numPortsPerChip, itLevel->level,
+                            itPort->type == itPort->TYPE_PWM ? itDesc->pwmRes : 2,
+                            itPort->type != itPort->TYPE_UNUSED);
                     }
-                    else if ((port % 8) == 0)
-                    {
-                        x = x0;
-                        y += cyPortBox + 4;
-                    }
-
-                    // draw the port
-                    DrawDevPort(itDesc->devType, port % itDesc->numPortsPerChip, itLevel->level, 
-                        itPort->type == itPort->TYPE_PWM ? itDesc->pwmRes : 2, 
-                        itPort->type != itPort->TYPE_UNUSED);
+                    break;
                 }
             }
 
@@ -968,7 +1293,17 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
                         x += hdc.DrawText(x, y, 1, boldFont, HRGB(0x000000), devName).cx + 16;
 
                         // add the PWM resolution
-                        if (itDesc->pwmRes == 2)
+                        if (itDesc->devType == OutputPortDesc::DEV_WS2812)
+                        {
+                            if (itDesc->configIndex < ws2812Descs.size())
+                            {
+                                auto &w = ws2812Descs[itDesc->configIndex];
+                                hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x606060), "%d LED%s, %s", 
+                                    w.nLeds, w.nLeds == 1 ? "" : "s", 
+                                    strnlen(w.format, 4) == 3 ? "24-bit RGB" : "32-bit RGBW");
+                            }
+                        }
+                        else if (itDesc->pwmRes == 2)
                             hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x606060), "%d ports, digital (on/off)", itDesc->numPortsPerChip);
                         else
                             hdc.DrawTextF(x, y, 1, mainFont, HRGB(0x606060), "%d ports, %d-step PWM", itDesc->numPortsPerChip, itDesc->pwmRes);
@@ -1007,6 +1342,15 @@ void OutputTesterWin::PaintOffScreen(HDC hdc0)
                         // use the abbreviated IOn_m notation, leaving off the IO prefix
                         hdc.DrawTextF(xLabel + cxLabel, yLabel, -1, boldFont, HRGB(0x000000), "%d_%d",
                             (port % itDesc->numPortsPerChip) / 8, port % 8);
+                        break;
+
+                    case PortDesc::DEV_WS2812:
+                        // label the control ports by color channel
+                        {
+                            static const char *RGBW[]{ "R", "G", "B", "W" };
+                            hdc.DrawTextF(xLabel + cxLabel, yLabel, -1, boldFont, HRGB(0x000000), "%s",
+                                port < 4 ? RGBW[port] : "");
+                        }
                         break;
 
                     default:
@@ -1105,6 +1449,9 @@ void OutputTesterWin::OnCreateWindow()
 	// do the base class work
 	__super::OnCreateWindow();
 
+    // load the combo box theme
+    comboBoxTheme.Open(hwnd);
+
     // set up for layout computation - get the client area size and window DC
     RECT crc;
     GetClientRect(hwnd, &crc);
@@ -1138,6 +1485,8 @@ void OutputTesterWin::OnCreateWindow()
     yHeaderLeft = 0;
     cyHeaderLeft = szMainFont.cy*2 + 20;
     cyOutput = max(szMainFont.cy + yMarginOutput + 1, cyAttrIcons + 4);
+    cyMXHeader = szMainFont.cy + 12;
+    cyMXOutput = cyOutput * 3;
 
     // right panel metrics
     yHeaderRight = yHeaderLeft;
@@ -1166,8 +1515,15 @@ void OutputTesterWin::OnCreateWindow()
         GetClientRect(hwnd, &crc);
         int winHt = crc.bottom - cyHeaderLeft - yHeaderLeft - cyFooter;
 
-        // figure the document height - number of ports x port height
-        int docHt = cyOutput * static_cast<int>(portDescs.size());
+        // Figure the document height.  Start with the regular port
+        // height for every port, regular and MX; then add the additional
+        // MX port height for the MX ports.
+        int docHt = (cyOutput * static_cast<int>(portDescs.size() + numVirtualWS2811Ports))
+            + ((cyMXOutput - cyOutput) * static_cast<int>(mxPortDescs.size()));
+
+        // if there are any MX ports, also add in the MX header size
+        if (numVirtualWS2811Ports != 0)
+            docHt += cyMXHeader;
 
         // set the range
         si.nMin = 0;
@@ -1306,9 +1662,13 @@ void OutputTesterWin::OnActivateUI(bool isAppActivate)
             }
             else
             {
+                auto *slider = logSlider.data();
                 for (size_t i = 0, nSlider = logSlider.size(), nPorts = ut->portLevels.size() ;
-                    i < nSlider && i < nPorts ; ++i)
-                    logSlider[i].level = ut->portLevels[i].dofLevel;
+                    i < nSlider && i < nPorts ; ++i, ++slider)
+                {
+                    if (!slider->isMX)
+                        slider->level = ut->portLevels[slider->portNum].dofLevel;
+                }
             }
         }
     }
@@ -1319,8 +1679,9 @@ void OutputTesterWin::OnActivateUI(bool isAppActivate)
 
 void OutputTesterWin::OnTimer(WPARAM timerId)
 {
-    if (timerId == TIMER_ID_NUMBER_ENTRY)
+    switch (timerId)
     {
+    case TIMER_ID_NUMBER_ENTRY:
         // implicitly complete the number entry when the time expires
         CommitNumberEntry();
 
@@ -1329,6 +1690,23 @@ void OutputTesterWin::OnTimer(WPARAM timerId)
 
         // handled)
         return;
+
+    case TIMER_ID_REFRESH:
+        // period refresh timer - clear the hot drop list if no longer active
+        if (mxHotTestMode >= 0 && mxHotTestMode < static_cast<int>(mxPortUI.size()))
+        {
+            POINT pt;
+            GetCursorPos(&pt);
+            ScreenToClient(hwnd, &pt);
+            if (auto &rc = mxPortUI[mxHotTestMode].rcTestMode; !PtInRect(&rc, pt))
+            {
+                InvalidateRect(hwnd, &rc, FALSE);
+                mxHotTestMode = -1;
+            }
+        }
+
+        // continue to the base class work
+        break;
     }
 
     // use the default handling
@@ -1385,7 +1763,7 @@ void OutputTesterWin::ForEachSlider(std::function<bool(SliderCtl&, int)> callbac
         for (auto &s : testModeSlider)
         {
             if (!callback(s, i++))
-                break;
+                return;
         }
     }
     else
@@ -1394,8 +1772,10 @@ void OutputTesterWin::ForEachSlider(std::function<bool(SliderCtl&, int)> callbac
         for (auto &s : logSlider)
         {
             if (!callback(s, i++))
-                break;
+                return;
         }
+
+        i = 0;
     }
 }
 
@@ -1501,6 +1881,42 @@ bool OutputTesterWin::OnLButtonDown(WPARAM keys, int x, int y)
         }
     }
 
+    // check MX port test mode drop lists
+    for (auto &mx : mxPortUI)
+    {
+        if (PtInRect(&mx.rcTestMode, pt))
+        {
+            POINT pt{ mx.rcTestMode.right, mx.rcTestMode.bottom };
+            ClientToScreen(hwnd, &pt);
+            UINT cmd = TrackPopupMenu(GetSubMenu(mxTestModeMenu, 0), TPM_TOPALIGN | TPM_RIGHTALIGN | TPM_RETURNCMD,
+                pt.x, pt.y, 0, hwnd, NULL);
+
+            switch (cmd)
+            {
+            case ID_MXTESTMODE_ALL:
+                mx.testMode = VendorInterface::MXTestMode::All;
+                break;
+
+            case ID_MXTESTMODE_PULSATE:
+                mx.testMode = VendorInterface::MXTestMode::Pulsate;
+                break;
+
+            case ID_MXTESTMODE_SCAN:
+                mx.testMode = VendorInterface::MXTestMode::Scan;
+                break;
+            }
+
+            // redraw the pseudo drop list
+            InvalidateRect(hwnd, &mx.rcTestMode, FALSE);
+
+            // queue a slider change so that the new mode is put into effect immediately
+            QueueSliderChange(mx.slider);
+
+            // handled
+            return true;
+        }
+    }
+
     // not handled
     return false;
 }
@@ -1510,6 +1926,29 @@ bool OutputTesterWin::OnMouseMove(WPARAM keys, int x, int y)
     // track the active slider if appropriate
     if (trackingSlider != nullptr)
         TrackSlider(x, y);
+
+    // check for a hot test mode drop box
+    int newHotTestMode = -1;
+    for (unsigned int i = 0 ; i < mxPortUI.size() ; ++i)
+    {
+        // check for a hit
+        if (auto &rc = mxPortUI[i].rcTestMode; PtInRect(&rc, { x, y }))
+        {
+            // hit - redraw it and note the new hot item
+            InvalidateRect(hwnd, &rc, FALSE);
+            newHotTestMode = i;
+            break;
+        }
+    }
+    if (newHotTestMode != mxHotTestMode)
+    {
+        // redraw the outgoing one
+        if (mxHotTestMode >= 0 && mxHotTestMode < static_cast<int>(mxPortUI.size()))
+            InvalidateRect(hwnd, &mxPortUI[mxHotTestMode].rcTestMode, FALSE);
+        
+        // save the new one
+        mxHotTestMode = newHotTestMode;
+    }
 
     // handled
     return true;
@@ -1553,7 +1992,7 @@ bool OutputTesterWin::OnKeyDown(WPARAM vkey, LPARAM flags)
             {
                 focusSlider += shift ? -1 : 1;
                 focusSlider = (focusSlider < 0 ? nMax : focusSlider > nMax ? 0 : focusSlider);
-                SliderCtl *sc = testMode ? &testModeSlider[focusSlider] : &logSlider[focusSlider];
+                SliderCtl *sc = PickSlider(focusSlider, testMode);
                 if (sc->enabled)
                     break;
             }
@@ -1610,7 +2049,7 @@ bool OutputTesterWin::OnKeyDown(WPARAM vkey, LPARAM flags)
 
             if (focusSlider >= 0 && focusSlider <= nMax)
             {
-                SliderCtl *sc = (testMode ? &testModeSlider[focusSlider] : &logSlider[focusSlider]);
+                SliderCtl *sc = PickSlider(focusSlider, testMode);
                 int delta = shift ? sc->numSteps / 10 : ctrl ? sc->numSteps / 25 : 1;
                 sc->level += (vkey == VK_LEFT || vkey == VK_DOWN) ? -delta : delta;
                 sc->level = (sc->level < 0 ? 0 : sc->level > sc->numSteps - 1 ? sc->numSteps - 1 : sc->level);
@@ -1677,7 +2116,7 @@ bool OutputTesterWin::OnKeyDown(WPARAM vkey, LPARAM flags)
                 {
                     SliderCtl *s = &logSlider[focusSlider];
                     s->ToggleOnOff();
-                    ut->portLevelChanges.insert_or_assign(static_cast<uint8_t>(focusSlider), static_cast<uint8_t>(s->level));
+                    logSlider[focusSlider].ApplyLevel(this);
                     InvalidateRect(hwnd, &s->rcHit, FALSE);
                 }
                 else
@@ -1706,7 +2145,7 @@ void OutputTesterWin::CommitNumberEntry()
         // get the slider
         auto ut = static_cast<UpdaterThread*>(updaterThread.get());
         bool testMode = ut->uiTestMode;
-        SliderCtl *sc = (testMode ? &testModeSlider[focusSlider] : &logSlider[focusSlider]);
+        SliderCtl *sc = PickSlider(focusSlider, testMode);
 
         // update the slider
         sc->level = focusNumberEntry < sc->numSteps ? focusNumberEntry : sc->numSteps - 1;
@@ -1747,21 +2186,44 @@ void OutputTesterWin::QueueSliderChange(SliderCtl *s)
     // make sure we redraw
     InvalidateRect(hwnd, &s->rcHit, FALSE);
 
+    // apply the change
+    s->ApplyLevel(this);
+}
+
+void OutputTesterWin::LogSliderCtl::ApplyLevel(OutputTesterWin *win)
+{
     // queue the change to the device
-    auto ut = static_cast<UpdaterThread*>(updaterThread.get());
+    auto ut = static_cast<UpdaterThread*>(win->updaterThread.get());
     if (WaitForSingleObject(ut->dataMutex, 100) == WAIT_OBJECT_0)
     {
-        if (!ut->uiTestMode)
+        if (isMX)
         {
-            ut->portLevelChanges.insert_or_assign(static_cast<uint8_t>(s - &logSlider[0]), static_cast<uint8_t>(s->level));
+            UpdaterThread::MXLevel l;
+            auto &uiState = win->mxPortUI[mxConfigIndex];
+            auto *slider = uiState.slider;
+            l.mode = uiState.testMode;
+            l.r = (slider)->level;
+            l.g = (slider+1)->level;
+            l.b = (slider+2)->level;
+            ut->mxLevelChanges.insert_or_assign(mxConfigIndex, l);
         }
         else
         {
-            auto *ds = static_cast<DevSliderCtl*>(s);
-            int idx = static_cast<int>(ds - &testModeSlider[0]);
-            ut->devLevelChanges.insert_or_assign(idx, UpdaterThread::DevLevelChange{ 
-                ds->devType, ds->configIndex, ds->port, static_cast<uint16_t>(s->level) });
+            ut->portLevelChanges.insert_or_assign(portNum, static_cast<uint8_t>(level));
         }
+        ReleaseMutex(ut->dataMutex);
+    }
+}
+
+void OutputTesterWin::DevSliderCtl::ApplyLevel(OutputTesterWin *win)
+{
+    auto ut = static_cast<UpdaterThread*>(win->updaterThread.get());
+    if (WaitForSingleObject(ut->dataMutex, 100) == WAIT_OBJECT_0)
+    {
+        int idx = static_cast<int>(this - &win->testModeSlider[0]);
+        ut->devLevelChanges.insert_or_assign(idx, UpdaterThread::DevLevelChange{
+            devType, configIndex, port, static_cast<uint16_t>(level) });
+
         ReleaseMutex(ut->dataMutex);
     }
 }
@@ -1916,6 +2378,10 @@ OutputTesterWin::UpdaterThread::~UpdaterThread()
         if (VendorInterface::Shared::Locker l(device); l.locked)
             device->device->SetOutputTestMode(false, 0);
     }
+
+    // turn off MX test modes
+    if (VendorInterface::Shared::Locker l(device); l.locked)
+        device->device->MXCancelTestMode();
 }
 
 // Updater thread main entrypoint
@@ -1934,6 +2400,16 @@ bool OutputTesterWin::UpdaterThread::Update(bool &releasedMutex)
     bool devNightMode;
     bool nightModeAvailable = (device->device->QueryNightMode(devNightMode) == PinscapeResponse::OK);
 
+    // update WS2812 strips
+    std::vector<WS2812Status> ws2812;
+    if (numWS2812 != 0)
+    {
+        ws2812.resize(numWS2812);
+        int i = 0;
+        for (auto &w : ws2812)
+            w.ok = (device->device->QueryWS2812PortLevels(i++, w.levels)) == PinscapeResponse::OK;
+    }
+
 	// if the queries succeeded, update our internal records
     if (ok)
     {
@@ -1942,10 +2418,11 @@ bool OutputTesterWin::UpdaterThread::Update(bool &releasedMutex)
         {
             // update our saved copies of the port and device arrays
             this->devTestMode = testMode;
-            this->portLevels = portLevels;
-            this->devLevels = devLevels;
+            this->portLevels = std::move(portLevels);
+            this->devLevels = std::move(devLevels);
             this->nightModeAvailable = nightModeAvailable;
             this->devNightMode = devNightMode;
+            this->ws2812Status = std::move(ws2812);
 
             // Check if we need to send a test mode command.  We need to send
             // a command if the test mode has changed, or it's time for the
@@ -1971,8 +2448,13 @@ bool OutputTesterWin::UpdaterThread::Update(bool &releasedMutex)
             for (auto &it : portLevelChanges)
                 device->device->SetLogicalOutputPortLevel(it.first + 1, it.second);
 
+            // send any pending MX port changes
+            for (auto &it : mxLevelChanges)
+                device->device->MXTest(it.first, it.second.mode, it.second.r, it.second.g, it.second.b);
+
             // clear the pending requests
             portLevelChanges.clear();
+            mxLevelChanges.clear();
 
             // send any pending direct device port level changes
             for (auto &it : devLevelChanges)

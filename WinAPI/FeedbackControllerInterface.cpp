@@ -508,6 +508,146 @@ bool FeedbackControllerInterface::LedWizPBA(
 	return Write(req, timeout);
 }
 
+bool FeedbackControllerInterface::QueryMXConfig(std::vector<MXPortConfig> &mxVec, DWORD timeout_ms)
+{
+	// figure the timeout limit
+	UINT64 tEnd = GetTickCount64() + timeout_ms;
+
+	// query each record starting at config index 0
+	for (uint8_t index = 0 ; ; ++index)
+	{
+		// wait until we receive a reply for the requested index
+		for (;;)
+		{
+			// check for timeout
+			UINT64 now = GetTickCount64();
+			if (timeout_ms != INFINITE && now > tEnd)
+				return false;
+
+			// figure wait time for the next request
+			DWORD timeRemaining = static_cast<DWORD>(timeout_ms == INFINITE ? INFINITE : tEnd - now);
+
+			// make the next request
+			FeedbackRequest req{ FeedbackRequest::REQ_MX_CONFIG, { index } };
+			FeedbackReport rpt;
+			if (!QueryRaw(req, rpt, [index](const FeedbackReport &r) { return r.type == FeedbackRequest::REQ_MX_CONFIG && r.args[0] == index; }, timeRemaining))
+				return false;
+
+			// decode it
+			MXPortConfig mx;
+			if (!Decode(mx, rpt))
+				return false;
+
+			// if this reply shows DOF port 0, it indicates that we've
+			// successfully reached the last record
+			if (mx.dofPort == 0)
+				return true;
+
+			// add this report to the list
+			mxVec.emplace_back(mx);
+
+			// If we've reached element 255, 'index' will overflow BYTE and roll
+			// around back to zero, so it's not possible at a protocol level to
+			// have another port.  Consider this successful completion.
+			if (index == 255)
+				return true;
+
+			// done waiting for a reply
+			break;
+		}
+	}
+}
+
+bool FeedbackControllerInterface::QueryMXFadingCurve(MXPortConfig::FadingCurve id, MXFadingCurve &fc, DWORD timeout_ms)
+{
+	// this is only allowed for user-defined curves, in the range 128-255
+	int index = static_cast<int>(id);
+	if (index < 128 || index > 255)
+		return false;
+
+	// figure the timeout limit
+	UINT64 tEnd = GetTickCount64() + timeout_ms;
+
+	// make the request
+	FeedbackRequest req{ FeedbackRequest::REQ_MX_FADING_CURVE, { static_cast<uint8_t>(index) } };
+	if (!Write(req, timeout_ms))
+		return false;
+
+	// read the first reply
+	FeedbackReport rpt;
+	UINT64 now = GetTickCount64();
+	DWORD timeRemaining = static_cast<DWORD>(timeout_ms == INFINITE ? INFINITE : tEnd - now);
+	if (!QueryRaw(req, rpt, [index](const FeedbackReport &r) { return r.type == FeedbackRequest::REQ_MX_FADING_CURVE && r.args[0] == index; }, timeRemaining))
+		return false;
+	
+	// Check the "sequence" code in the first report.  If it's 0, 
+	// this is a named curve, with no data, and 0 will be the only
+	// sequence reported.  Otherwise, we'll receive sequences 1-5
+	// with pieces of the data byte array.
+	int seq = rpt.args[1];
+	if (seq == 0)
+	{
+		// Sequence == 0 -> report by name.  An empty name indicates
+		// an invalid ID.
+		if (rpt.args[2] == 0)
+			return false;
+
+		// Set the name.  Note that the name could use the entire
+		// 60-byte buffer, in which case it's not null-terminated,
+		// so limit the copy to 60 bytes.
+		auto *name = reinterpret_cast<const char*>(&rpt.args[2]);
+		fc.name.assign(name, strnlen(name, 60));
+
+		// success
+		return true;
+	}
+	else if (seq >= 1 && seq <= 5)
+	{
+		// Sequence 1-5 - these are chunks of the data buffer.
+		// Continue reading reports until timeout or all 5 chunks
+		// are received.
+		int partsReceived = 0;
+		for (;;)
+		{
+			// assimilate this chunk into the report
+			int ofs = (seq - 1) * 60;
+			int len = seq < 5 ? 60 : 16;
+			memcpy(&fc.data[ofs], &rpt.args[2], len);
+
+			// Mark this section as received.  Note that the parts could
+			// conceivably be received in any order, as HID is a stateless
+			// protocol that treats each message as independent, so we
+			// can't just count the replies - we have to mark off each
+			// one individually.  A bit mask is an efficient way to do
+			// this, since we can test for completion with a simple
+			// integer comparison.
+			partsReceived |= (1 << (seq - 1));
+
+			// if we've now received all 5 parts, we're done - return success
+			if (partsReceived == 0x1F)
+				return true;
+
+			// check for timeout
+			UINT64 now = GetTickCount64();
+			if (timeout_ms != INFINITE && now > tEnd)
+				return false;
+
+			// Wait for the next chunk.  Pinscape sends all 5
+			// chunks in response to the single request message,
+			// so we don't have to keep sending new requests.
+			DWORD timeRemaining = static_cast<DWORD>(timeout_ms == INFINITE ? INFINITE : tEnd - now);
+			if (!QueryRaw(req, rpt, [index](const FeedbackReport &r) { return r.type == FeedbackRequest::REQ_MX_FADING_CURVE && r.args[0] == index; }, timeRemaining))
+				return false;
+		}
+	}
+	else
+	{
+		// invalid sequence - fail
+		return false;
+	}
+}
+
+
 bool FeedbackControllerInterface::Write(const FeedbackRequest &req, DWORD timeout)
 {
 	// build the full HID request by adding the report ID prefix
@@ -697,10 +837,16 @@ void FeedbackControllerInterface::QueueRead()
 bool FeedbackControllerInterface::QueryRaw(
 	const FeedbackRequest &request, FeedbackReport &report, uint8_t replyType, DWORD timeout_ms)
 {
+	return QueryRaw(request, report, [replyType](const FeedbackReport &r) { return r.type == replyType; }, timeout_ms);
+}
+	
+bool FeedbackControllerInterface::QueryRaw(
+	const FeedbackRequest &request, FeedbackReport &report, std::function<bool(const FeedbackReport&)> match, DWORD timeout_ms)
+{
 	// figure the absolute end time
 	UINT64 tTimeout = timeout_ms == INFINITE ? ~0ULL : GetTickCount64() + timeout_ms;
 
-	// send an ID request to the device
+	// send the request to the device
 	if (Write(request, timeout_ms))
 	{
 		// read until the timeout expires, since there might be other
@@ -714,7 +860,7 @@ bool FeedbackControllerInterface::QueryRaw(
 				timeout_ms = static_cast<DWORD>(tTimeout - now);
 
 			// read a report, skip anything but ID reports
-			if (Read(report, timeout_ms) && report.type == replyType)
+			if (Read(report, timeout_ms) && match(report))
 				return true;
 		}
 	}
@@ -741,6 +887,7 @@ bool FeedbackControllerInterface::Decode(IDReport &id, const FeedbackReport &rpt
 	id.firmwareVersionMajor = *p++;
 	id.firmwareVersionMinor = *p++;
 	id.firmwareVersionPatch = *p++;
+	id.dofMXUnitNum = *p++;
   
 	return true;
 }
@@ -812,3 +959,57 @@ bool FeedbackControllerInterface::Decode(IRReport &ir, const FeedbackReport &rpt
 	return true;
 }
 
+bool FeedbackControllerInterface::Decode(MXPortConfig &mx, const FeedbackReport &rpt)
+{
+	// validate the report type
+	if (rpt.type != FeedbackReport::RPT_MX_CONFIG)
+		return false;
+
+	// get the arguments
+	const uint8_t *p = rpt.args;
+
+	// config index
+	mx.index = *p++;
+	
+	// flags - pull the byte (we'll decode it below)
+	uint8_t flags = *p++;
+
+	// DOF port.  If zero, this whole report is an end-of-file
+	// report, indicating that there are no more MX ports (i.e.,
+	// the index is beyond the last element).
+	mx.dofPort = *p++;
+	if (mx.dofPort == 0)
+		return true;
+
+	// DOF interface ID
+	mx.ledWizEquiv = (flags & 0x80) != 0 ? MXPortConfig::LedWizEquivType::WS2811 : MXPortConfig::LedWizEquivType::Pinscape;
+	
+	// RGB format - if invalid, return failure
+	int rgb = flags & 0x07;
+	if (rgb < 1 || rgb > 6) return false;
+	mx.rgbFormat = static_cast<MXPortConfig::RGBFormat>(rgb);
+
+	// width and height
+	mx.width = GetUInt16(p);
+	mx.height = GetUInt16(p);
+
+	// arrangement code - if invalid, return failure
+	int arr = *p++;
+	if (arr < 1 || arr > 16) return false;
+	mx.arrangement = static_cast<MXPortConfig::Arrangement>(arr);
+
+	// refresh time
+	mx.refreshTime = *p++;
+
+	// brightness
+	mx.brightness = *p++;
+	if (mx.brightness > 100) return false;
+
+	// fading curve
+	int fc = *p++;
+	if (fc < 1 || (fc > 11 && fc < 128)) return false;
+	mx.fadingCurve = static_cast<MXPortConfig::FadingCurve>(fc);
+
+	// success
+	return true;
+}

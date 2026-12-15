@@ -85,7 +85,26 @@
    nor are features like gamma correction or active high/low
    polarity inversions.
 </p>
-   
+
+<h3>WS2812 LED strips</h3>
+<p>
+   A WS2812 LED strip is shown with a single set of R-G-B sliders,
+   which set the color level across the entire light strip.
+</p>
+<p>
+   It might seem a little contradictory to only provide whole-strip
+   controls, given that the whole point of WS2812 strips is that
+   each LED is individually addressable.   But it would be extremely
+   tedious to have to test the LEDs on a long strip one at a time.
+   And in most cases, all of that tedium would be pointless, since
+   the main thing to test is that the LED strip is working at
+   all.  That's easiest to verify by just lighting up all of the
+   LEDs at once.  If they all light up in the selected color, it's
+   almost certain that everything is working properly, since they'll
+   only light up at all if their power inputs are wired properly and
+   they're receiving the correct data signal.
+</p>
+
 
 <h2>Disabled ports</h2>
 <p>
@@ -94,8 +113,8 @@
    includes the Pico's GPIO ports as well as ports on GPIO extender
    chips, such as PCA9555.  The window shows ports for all of the
    devices that are <i>capable</i> of being assigned as logical output
-   ports, but ports that aren't <i>actually</i> used as outputs will
-   be shown as disabled.
+   ports, but ports that aren't currently configured as outputs
+   will be shown as disabled.
 </p>
 <p>
    Pico GPIO ports are only enabled in this view when they're assigned

@@ -285,3 +285,9 @@ img.circuit-diagram {
     margin: 1em auto;
     max-width: 95%;
 }
+
+img.illustration {
+    display: block;
+    margin: 1em auto;
+    max-width: 95%;
+}

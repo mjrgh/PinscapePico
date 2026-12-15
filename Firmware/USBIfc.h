@@ -1016,6 +1016,24 @@ public:
         // set, send the corresponding report, and clear the bit.
         uint32_t pendingInputReports = 0;
 
+        // Pending MX configuration reports, by LED layout configuration
+        // index.  Index -1 means that we should send an empty MX config
+        // report.
+        std::list<uint8_t> pendingMXReports;
+
+        // Pending MX Fading Curve reports.
+        struct MXFadeReport
+        {
+            MXFadeReport(uint8_t id) : id(id) { }
+
+            // ID of the fading curve
+            uint8_t id;
+
+            // next report sequence number (see protocol definition)
+            uint8_t seq = 0;
+        };
+        std::list<MXFadeReport> pendingMXFades;
+
         // Previous request type and count, for logging.  This lets us
         // consolidate logging for repeated requests to avoid excessive
         // reporting.

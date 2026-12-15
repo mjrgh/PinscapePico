@@ -24,6 +24,7 @@ static const std::map<std::string, PrimitiveType> propNameToTypeMap{
 	{ "gpio", PrimitiveType::GPIO },
 	{ "adcgpio", PrimitiveType::ADCGPIO },
 	{ "array", PrimitiveType::Array },
+	{ "null", PrimitiveType::Null }
 };
 
 static const std::map<PrimitiveType, std::string> propTypeToNameMap{
@@ -35,6 +36,7 @@ static const std::map<PrimitiveType, std::string> propTypeToNameMap{
 	{ PrimitiveType::GPIO, "gpio" },
 	{ PrimitiveType::ADCGPIO, "adcgpio" },
 	{ PrimitiveType::Array, "array" },
+	{ PrimitiveType::Null, "null" },
 };
 
 // enumerated values comparator
@@ -238,7 +240,7 @@ void ConfigDocParser::ParseFile(const char *filename)
 				auto it = propNameToTypeMap.find(typeName);
 				if (it == propNameToTypeMap.end())
 				{
-					printf("Error: invalid type name \"%.*s\"\n", static_cast<int>(p - start), start);
+					printf("Config Doc Parser: Error: invalid type name \"%.*s\"\n", static_cast<int>(p - start), start);
 					exit(1);
 				}
 
@@ -300,7 +302,7 @@ void ConfigDocParser::ParseFile(const char *filename)
 									break;
 
 								default:
-									printf("Invalid escape sequence \\%c\n", *p);
+									printf("Config Doc Parser: Invalid escape sequence \\%c\n", *p);
 									exit(1);
 									break;
 								}
@@ -670,8 +672,20 @@ void ConfigDocParser::GenerateHTML(const char *filename)
 						return val;
 				};
 				f << "\n";
+
+				auto &subObj = prop.second.subObj;
+				auto &subObjProps = subObj.props;
+				auto itSubclassSelector = subObjProps.find(subObj.subclassSelectorPropName);
+				if (itSubclassSelector == subObjProps.end())
+				{
+					printf("Config Doc Parser: no sub-object subclass selector property not matched for "
+						"\"%s\", subclass selector \"%s\"\n",
+						prop.second.link.c_str(), subObj.subclassSelectorPropName.c_str());
+					exit(1);
+				}
+
 				f << subIndent << "// " + prop.second.subObj.subclassSelectorPropName << "="
-					<< PropValLiteral(subCls.first, prop.second.subObj.props.find(prop.second.subObj.subclassSelectorPropName)->second.types.begin()->primitiveType) << "\n";
+					<< PropValLiteral(subCls.first, itSubclassSelector->second.types.begin()->primitiveType) << "\n";
 				for (auto &subProp : subCls.second.props)
 					GenIndex(subProp, subIndent);
 
@@ -909,7 +923,7 @@ void ConfigDocParser::GenerateHTML(const char *filename)
 			auto itp = obj.props.find(obj.subclassSelectorPropName);
 			if (itp == obj.props.end())
 			{
-				printf("Error: class type property \"%s\" not defined for containing object path \"%s\"\n", obj.subclassSelectorPropName.c_str(), pathStr.c_str());
+				printf("Config Doc Parser: Error: class type property \"%s\" not defined for containing object path \"%s\"\n", obj.subclassSelectorPropName.c_str(), pathStr.c_str());
 				exit(1);
 			}
 
@@ -971,8 +985,23 @@ void ConfigDocParser::GenerateHTML(const char *filename)
 
 				f << indent << "    <div class=\"jsonClassDesc\">\n"
 					<< indent << "    <p>\n";
+				bool inPre = false;
 				for (auto &txt : CleanPara(sc.second.classText))
-					f << indent << "      " << ToHTML(txt) << "\n";
+				{
+					if (std::regex_match(txt, std::regex("\\s*<pre>")))
+						inPre = true;
+
+					if (inPre)
+					{
+						f << "   " << ToHTML(txt) << "\n";
+						if (std::regex_match(txt, std::regex(".*</pre>")))
+							inPre = false;
+					}
+					else
+					{
+						f << indent << "      " << ToHTML(txt) << "\n";
+					}
+				}
 				f << indent << "    </p>\n"
 					<< indent << "    </div>\n";
 

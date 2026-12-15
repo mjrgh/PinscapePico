@@ -3009,39 +3009,30 @@ rgbStatusLight.colorMix.white number|string|object optional
 
 
 rgbStatusLight.active string{"low" "high"} optional
-  When the color channels are connected to GPIO ports using
-  the simple port number syntax (for example, <tt>red: 7</tt>),
-  this sets the GPIO output control to active-high or active-low.
-  Set it to <b>"high"</b> if you're using a common-cathode RGB LED,
+  Sets the polarity of the red/green/blue color channel outputs.
+  Set this to <b>"high"</b> if you're using a common-cathode RGB LED,
   and set it to <b>"low"</b> if you're using a common-anode LED.
 
-  <b>Important:</b> this only applies to the plain GPIO port
-  numbering syntax for the color channels (such as <tt>red: 7</tt>,
-  <tt>green: 8</tt>, <tt>blue: 9</tt>).  <b>This is ignored</b> for
-  any channel that uses the full output port specification syntax
-  (for example, <tt>red: { type: "gpio", gp: 7 }</tt>), because
-  that syntax lets you specify the polarity directly as part of
-  the port description, and independently for each port, using 
-  the <b>inverted</b> property.  Include <tt>inverted: true</tt> as
-  part of the port specification to create an active-low port.
+  Most RGB LEDs are common-anode, so <tt>active: "low"</tt> is
+  the typical setting.  Common-anode RGB LEDs are the type with a
+  single positive pin, which connects internally to all three color
+  elements, and separate pins for the three colors.  This requires
+  "active low" polarity, because the LED will turn ON when the
+  Pico output is set to 0V, or "low" - that's why we say the
+  output is "active" when "low".  You should be able to find the
+  LED wiring type (common-anode/active-low or common-cathode/active-high)
+  in the LED's data sheet.
 
-  Most RGB LEDs are the common-anode type, meaning that the positive
-  terminals of all three color channels are wired together, leaving
-  the negative terminals (the cathodes) as the separated leads
-  from the LED that you connect to the Pico's GPIO ports for the
-  three color channels.  This configuration requires the Pico to
-  set the port voltage to LOW (0V) to make the LED turn ON, so this is
-  known as <b>active-low</b> control.  You should set
-  <tt>active: "low"</tt> in this case.  This is the default
-  setting because it's the way the majority of RGB LEDs are built.
-
-  If you have a common-cathode LED, you should set <tt>active: "high"</tt>.
-
-  You should be able to find the LED's wiring configuration
-  (common-cathode or common-anode) listed in the LED's data sheet.
-  Note that this isn't a choice you have to make when doing your
-  wiring; rather, it's a fixed property of the LED's construction
-  that you have to know in order to do the wiring correctly.
+  If you use the full output port syntax to define the color
+  channel outputs (for example, <tt>red: { type: "gpio", gp: 7 }</tt>),
+  and those port specs include explicit <tt>inverted</tt> property
+  settings, the individual <tt>inverted</tt> settings take precedence
+  over the <tt>active</tt> setting if the two are in conflict.  The
+  <tt>inverted</tt> settings are more specific to the individual ports,
+  so Pinscape assumes they're the ones you actually intended if there's
+  a conflict.  Pinscape will flag an error in the log if it finds such
+  a conflict to let you know that it had to choose between contradictory
+  settings.
 
 plunger object optional
   TOC: Plunger
@@ -3475,7 +3466,7 @@ irTx.gpio number required
   must be connected as an "active high" output, meaning that the
   emitter is activated when the GPIO port is drive high, to 3.3V output.
 
-outputs [object] optional
+outputs [object|null] optional
   TOC: Output Ports (Feedback Devices)
   TITLE: Feedback Device Output Ports
   EXAMPLE:
@@ -3744,18 +3735,20 @@ outputs[].device.type string{table} required
 
   <table>
     <tr><th>Device type</th><th>Description</th></tr>
+    <tr><td>"74hc595"</td><td>An output port on a 74HC595 shift register chip (the chip can be configured with digital on/off ports or PWM ports)</td></tr>
+    <tr><td>"gpio"</td><td>A Pico GPIO port</td></tr>
+    <tr><td>"mx"</td><td>A DOF MX port controlling multiple LEDs on an addressable (WS2812) LED strip</td></tr>
+    <tr><td>"null"</td><td>A virtual port that doesn't control any physical device (same as "virtual")</td></tr>
+    <tr><td>"pca9555"</td><td>An output port on a PCA9555 GPIO extender chip (these are digital on/off ports, with no PWM control)</td></tr>
+    <tr><td>"pca9685"</td><td>An output port on a PCA9685 PWM output controller chip</td></tr>
+    <tr><td>"shareGroup"</td><td>A virtual port that sends output to a designated group of ports that can be shared with other "shareGroup" ports</td></tr>
     <tr><td>"tlc59116"</td><td>An output port on a TLC59116 PWM output controller chip</td></tr>
     <tr><td>"tlc5940"</td><td>An output port on a TLC5940 PWM output controller chip</td></tr>
     <tr><td>"tlc5947"</td><td>An output port on a TLC5947 PWM output controller chip</td></tr>
-    <tr><td>"pca9685"</td><td>An output port on a PCA9685 PWM output controller chip</td></tr>
-    <tr><td>"pca9555"</td><td>An output port on a PCA9555 GPIO extender chip (these are digital on/off ports, with no PWM control)</td></tr>
-    <tr><td>"74hc595"</td><td>An output port on a 74HC595 shift register chip (the chip can be configured with digital on/off ports or PWM ports)</td></tr>
-    <tr><td>"ws2812"</td><td>A WS2812 smart LED color channel port (red, green, blue, white)</td></tr>
-    <tr><td>"gpio"</td><td>A Pico GPIO port</td></tr>
     <tr><td>"workerPico"</td><td>An output port on an auxiliary Pico running the PWMWorker firmware</td></tr>
-    <tr><td>"zblaunch"</td><td>A virtual port that activates ZB Launch Mode when DOF signals that the port is on</td></tr>
-    <tr><td>"shareGroup"</td><td>A virtual port that sends output to a designated group of ports that can be shared with other "shareGroup" ports</td></tr>
     <tr><td>"virtual"</td><td>A virtual port that doesn't control any physical device</td></tr>
+    <tr><td>"ws2812"</td><td>A WS2812 smart LED color channel port (red, green, blue, white)</td></tr>
+    <tr><td>"zblaunch"</td><td>A virtual port that activates ZB Launch Mode when DOF signals that the port is on</td></tr>
   </table>
 
 outputs[].device.type="shareGroup"
@@ -3980,9 +3973,12 @@ buttons[].source.type="pca9555".debounceTime number optional
   fast taps can be processed.
 
 outputs[].device.type="ws2812"
-  Connects the port to a WS2812 RGB LED.  Each output port connects to
-  a single color channel - red, green, blue, or, in the case or RGBW
-  devices, white.
+  Connects the port to a single color channel (red, green, blue, white)
+  of an individual LED on a WS2812 LED strip.
+
+  If you want to treat an entire strip (or a section of a strip) as
+  a single DOF MX port, for displaying animated lighting effects
+  across multiple LEDs, see <a href="#mx">DOF MX Matrix Effects</a>.
 
 outputs[].device.type="ws2812".strip number optional
   The WS2812 strip number.  This is the index in the <tt>ws2812</tt>
@@ -4048,10 +4044,10 @@ outputs[].device.type="gpio"
   Never connect a motor, solenoid, incandescent lamp, or high-current LED
   directly to a Pico GPIO port, and never connect any device with a power
   supply voltage greater than 3.3V.  Connecting high-voltage or high-current
-  devices to a GPIO port runs the risk of damaging or destroying the Pico.
+  devices to a GPIO port can damage or destroy the Pico.
   The Pico can directly control <b>small</b> LEDs, that run on 12mA or less,
   <b>and</b> 3.3V or less, but nothing exceeding those limits.  For anything
-  higher voltage or higher current, you <b>must</b> use some kind of
+  requiring higher voltage or current, you <b>must</b> use some kind of
   booster/amplifier circuit.  One solution is to use an expansion
   board set that provides built-in booster circuits.  The Pinscape Pico
   project on github includes a couple of reference designs for full-featured
@@ -4167,6 +4163,10 @@ outputs[].device.type="zblaunch"
   activates ZB Launch Mode on the Pico, which turns the plunger into a
   virtual Launch Ball button.
 
+outputs[].device.type="null"
+  Sets the port as a virtual output, not connected to any physical device.
+  Same as <a href="#outputs.device.type=virtual"><tt>type="virtual"</tt></a>.
+
 outputs[].device.type="virtual"
   Sets the port as a "virtual" output, not connected to any physical device.
   This can be useful for a number of purposes.  For example, it lets you set
@@ -4176,6 +4176,208 @@ outputs[].device.type="virtual"
   on other ports, since it provides a place where DOF can send level updates,
   and lets you use those level updates in computed "source" formulas for
   other ports.
+
+  You can also configure a virtual port by simply entering <tt>null</tt>
+  as the whole of one <tt>outputs[]</tt> list entry, in place of the
+  normal object definition:
+  <pre>
+  outputs: [
+     { device: { type: "gpio", gp: 7 } },   // port 1 = GPIO port 7
+     null,                                  // port 2 = virtual output
+     { device: { type: "virtual" } },       // port 3 = virtual output
+  ],
+  </pre>
+
+outputs[].device.type="mx"
+  Configures the output port as a DOF "MX" port, which can control an
+  LED strip (or a portion of an LED strip, or a combination of LED strip
+  segments) as a single device, for displaying animated lighting effects
+  across a strip or grid of LEDs.
+
+  MX ports can be mixed freely with regular "scalar" ports in your
+  <tt>outputs[]</tt> list.  In the DOF Config Tool, an MX port looks exactly
+  like a regular port.  The only difference is that you must select an
+  "MX" effect when assigning an MX port's function.  In the DOF Config Tool,
+  the MX effects are the ones whose names end in "MX", such as "PF Effects
+  Left MX".  The DOF Config Tool unfortunately doesn't have any way to
+  know which ports are MX ports, so it lets you set any type of effect for
+  any type of port - you just have to know which are which from your JSON
+  configuration, so that you choose the right type of effect for each port.
+
+  When you configure an MX port, note that <b>the next two ports must be
+  set up as "virtual" devices</b>.  This isn't a Pinscape requirement, so
+  Pinscape won't show an error if you fail to do this, but it's important
+  for DOF's sake.  DOF treats an MX port <i>as though</i> it took up three
+  port numbers, because DOF thinks of MX ports as RGB devices.  DOF therefore
+  blocks off the next two ports, making them inaccessible from your table
+  configuration.  If you assign any devices other than "virtual", DOF won't
+  be able to access them, so they'll be effectively unusable.
+
+  See the <a href="#ws2812"><tt>ws2812</tt></a> device section for details
+  on how to physically connect WS2812 LED strips to the Pico, and how to
+  configure them at the hardware level.
+
+  See the <a href="#mx"><tt>mx</tt></a> object for an overview of how
+  DOF views LED strips.  <b>You don't need an <tt>mx</tt> object to
+  define MX ports via the <tt>outputs[]</tt> list,</b> but that section
+  has a lot of background information about DOF's understanding of LED
+  strip geometry that will be helpful in setting up MX ports here.
+
+  Here's an example of a simple outputs list with one "regular" port
+  and one MX LED strip port.
+  <pre>
+  objects: [
+     // DOF port #1 - a simple GPIO output, controlling a solenoid, say
+     { device: { type: "gpio", gp: 7 } },
+     &nbsp;
+     // DOF port #2 - an MX port driving the first WS2812 LED strip.
+     // This strip runs alongside the playfield, so DOF sees it as "vertical",
+     // with a width of 1 and a height equal to the number of LEDs on the strip.
+     {
+       device: {
+         type: "mx",
+         width: 1,
+         height: 50,
+         order: "BottomUpLeftRight",
+         segments: { strip: 0, firstLed: 1, nLeds: 50 },
+       },
+     },
+     &nbsp;
+     // DOF ports #3 and #4 are empty, because DOF thinks of each MX port
+     // as taking up three port slots
+     null,     // empty port #3
+     null,     // empty port #4
+  ],
+  </pre>
+
+outputs[].device.type="mx".width number required
+  Specifies the width in pixels (individual LEDs) of the physical LED layout defined by this output.
+  
+  DOF thinks of an LED strip that runs across the width of the playfield (Playfield Back Effects, for example)
+  as "horizontal", so the width equals the number of LEDs on the strip.  A strip that runs down the length
+  of the playfield (Playfield Left Effects, Playfield Right Effects) is "vertical", so its width equals 1.
+
+outputs[].device.type="mx".height number required
+  Specifies the height in pixels (individual LEDs) of the physical LED layout defined by this output.
+
+  DOF thinks of an LED strip that runs across the width of the playfield (Playfield Back Effects, for example)
+  as "horizontal", so its height is 1 (or the number of rows of strips, if you're arranging multiple
+  strips into rows).  A strip that runs down the length of the playfield (Playfield Left Effects,
+  Playfield Right Effects) is "vertical", so its width equals the number of LEDs on the strip.
+
+outputs[].device.type="mx".brightness number optional
+  The global brightness adjustment percentage for this LED array, as a percentage of the "native"
+  brightness of the effect as programmed into DOF, 0 to 100.  The default is 100, which display
+  effects at the reference brightness level programmed into DOF for each effect.
+
+  A lot of people find that densely-packed LED strips are simply too bright at full power for a
+  pin cab display, so this parameter lets you tone down the brightness across the whole strip to
+  a comfortable level.
+
+outputs[].device.type="mx".order string required
+  Specifies the geometry mapping from the notional linear LED strip defined by
+  <a href="#outputs.device.type=mx.segments"><tt>segments</tt></a> to the physical 2D layout
+  defined by <tt>width</tt> and <tt>height</tt>.  This must be one of DOF's
+  layout options:
+  <table>
+    <tr><th>Name</th><th>Description</th></tr>
+    <tr><td>"LeftRightTopDown"</td><td>The first LED in the strip is at top left, then the LEDs are mapped across the top row from left to right,
+        then across the second row from left to right, etc.</td></tr>
+    <tr><td>"LeftRightBottomUp"</td><td>LEDs are mapped across the bottom row from left to right,
+        the across the second-from-bottom row left to right, etc.</td></tr>
+    <tr><td>"RightLeftTopDown"</td><td>LEDs are mapped across the top row from right to left, then across the
+        second row right to left, etc.</td></tr>
+    <tr><td>"RightLeftBottomUp"</td><td>LEDs are mapped across the bottom row from right to left, then across
+        the second-from-bottom row right to left, etc.</td></tr>
+    <tr><td>"TopDownLeftRight"</td><td>LEDs are mapped to the leftmost column top to bottom, then across the second column top to bottom, etc.</td></tr>
+    <tr><td>"TopDownRightLeft"</td><td>LEDs are mapped to the rightmost column top to bottom, the across the second-from-right
+        column top to bottom, etc.</td></tr>
+    <tr><td>"BottomUpLeftRight"</td><td>LEDs are mapped to the leftmost column, from bottom to top, then across the second column bottom to top, etc.</td></tr>
+    <tr><td>"BottomUpRightLeft"</td><td>LEDs are mapped to the rightmost column, from bottom up, then across the second-from-right column bottom up, etc.</td></tr>
+    <tr><td>"LeftRightAlternateTopDown"</td><td>LEDs are mapped to the top row left to right, then across the second row right to left, etc., alternating 
+        left/right directions on each row</td></tr>
+    <tr><td>"LeftRightAlternateBottomUp"</td><td>LEDs are mapped to the bottom row left to right, then across the second-from-bottom row
+        right to left, etc., alternating left/right directions on each row</td></tr>
+    <tr><td>"RightLeftAlternateTopDown"</td><td>LEDs are mapped to the top row right to left, then across the second row left to right,
+        etc., alternating left/right directions on each row</td></tr>
+    <tr><td>"RightLeftAlternateBottomUp"</td><td>LEDs are mapped to the bottom row right to left, then across the second-from-bottom row
+        left to right, etc., alternating left/right directions on each row</td></tr>
+    <tr><td>"TopDownAlternateLeftRight"</td><td>LEDs are mapped to the leftmost column from top to bottom, then up the second column
+        bottom to top, etc., alternating up/down directions on each column</td></tr>
+    <tr><td>"TopDownAlternateRightLeft"</td><td>LEDs are mapped to the rightmost column from top to bottom, then up the second-from-right
+        column bottom to top, etc., alternating up/down directions on each column</td></tr>
+    <tr><td>"BottomUpAlternateLeftRight"</td><td>LEDs are mapped to the leftmost column from bottom to top, then down the second column
+        from top to bottom, etc., alternating up/down directions on each column</td></tr>
+    <tr><td>"BottomUpAlternateRightLeft"</td><td>LEDs are mapped to the rightmost column from bottom to top, then down the second-from-right
+        column from top to bottom, etc., alternating up/down directions on each column</td></tr>
+  </table>
+
+outputs[].device.type="mx".fade string optional
+  Specifies the "fading curve" to use for the LED strip.  The fading curve controls
+  the rate of brightness changes during fade-in and fade-out effects.  The default
+  is "Linear".
+
+  DOF has a set of built-in fade effects that you can choose from, listed below.
+  <table>
+     <tr><th>Name</th></tr>
+     <tr><td>"Linear"</td></tr>
+     <tr><td>"Linear0To224"</td></tr>
+     <tr><td>"Linear0To192"</td></tr>
+     <tr><td>"Linear0To160"</td></tr>
+     <tr><td>"Linear0To128"</td></tr>
+     <tr><td>"Linear0To96"</td></tr>
+     <tr><td>"Linear0To64"</td></tr>
+     <tr><td>"Linear0To32"</td></tr>
+     <tr><td>"Linear0To16"</td></tr>
+     <tr><td>"InvertedLinear"</td></tr>
+     <tr><td>"SwissLizardsLedCurve"</td></tr>
+  </table>
+
+outputs[].device.type="mx".segments object|[object] required
+  Specifies the physical LED strips elements making up the 2D grid defined by
+  <tt>width</tt>, <tt>height</tt>, and <tt>order</tt>.  This can be a single
+  object if there's only one segment of one LED strip making up the grid.  Or,
+  it can be an array of objects, if you're combining several different strips
+  into a group.
+
+  If you're using a daisy chain of LED strips that are connected together,
+  with the "DOUT" pin of one strip connected to the "DIN" pin of the next
+  strip, Pinscape thinks of the whole daisy chain as a single "strip",
+  even though it's physically separated into multiple pieces.  Pinscape only
+  sees the signal path, so multiple physical strips that are wired together
+  into a single signal path look to Pinscape like a single strip with all
+  of the LEDs on all of the connected strips lined up a single row.  You
+  only need to use multiple entries in the <tt>segments</tt> if your LED
+  strips are connected to different Pico GPIO ports, or you're using
+  multiple portions of a single strip that aren't all consecutive LEDs.
+
+outputs[].device.type="mx".segments[].nLeds number required
+  The number of LEDs in this segment.
+
+outputs[].device.type="mx".segments[].type string{"ws2812" "null"} optional
+  Sets the device type of the LED strip.  The default is "ws2812".
+
+outputs[].device.type="mx".segments[].type="ws2812"
+  Maps the segment to a section of a WS2812 LED strip.  The LED
+  strip must be configured at the hardware level via a
+  <a href="#ws2812"><tt>ws2812</tt></a> configuration section.
+
+outputs[].device.type="mx".segments[].type="ws2812".strip number required
+  The index in the <a href="#ws2812"><tt>ws2812: []</tt></a> configuration
+  array of the physical LED strip used in this segment, starting at 0 for
+  the first element.  If you only have one strip configured, simply set
+  this to 0.
+
+outputs[].device.type="mx".segments[].type="ws2812".firstLed number required
+  The LED number of the first LED on the strip making up this segment.
+  LEDs are numbered from 1, starting at the "input" end of the strip
+  (the end where the signal wire from the Pico connects to the LED
+  strip's DIN pin).
+
+outputs[].device.type="mx".segments[].type="null"
+  Configures the segment as a virtual device, with no physical LEDs
+  attached.  This can be used as a placeholder for testing purpose,
+  or to fill out a section of a grid that isn't physically populated.
 
 outputs[].noisy bool optional
   Set this to true to mark the port as a "noisy" port for Night Mode purposes.
@@ -6503,7 +6705,7 @@ aedr8300.channelB number required
   the PWM refresh cycle period, which must be at least 100 Hz to avoid visible
   flicker if you're using the chips to control lighting devices like LEDs.
   The default setting of 4000000 Hz yields a refresh rate around 240 Hz
-  with an 8-chip daisy chain (and shorter daisy chains are proportionally
+ an  with an 8-chip daisy chain (and shorter daisy chains are proportionally
   faster), so it should be a good compromise between PWM refresh rate and
   signal integrity.  If you find that outputs are flaky, you can try reducing
   the clock speed, but LED flicker might become noticeable if you go below
@@ -6519,9 +6721,383 @@ aedr8300.channelB number required
   require a shift clock rate in the 300 MHz range, which is far beyond
   the documented limits of these chips even under the best conditions.
 
+mx object optional
+  TOC: DOF Virtual WS2811 MX Controller (LED strips)
+  TITLE: DOF Virtual WS2811 MX Controller (LED strips)
+  EXAMPLE:
+  {
+     mx: {
+        dofUnitNum: 30,   // DOF unit 30 = DOF Config Tool "WS2811 #1"
+        outputs: [
+           // DOF port #1 (takes three ports in the DOF config tool, ports 1-3)
+           {
+              // Left playfield strip: enter in DOF Config Tool under WS2812 unit 30 (first unit), port 1.
+              // Strips that run down the side of the playfield are "vertical" in DOF's mind, so the
+              // "width" is 1, and the "height" is the number of LEDs on the strip.  If the signal
+              // wire is connected to the strip at the FRONT of the cabinet, it's the "bottom" of
+              // the strip, so the LEDs are in "Bottom Up" order.
+              width: 1,
+              height: 50,
+              order: "BottomUpLeftRight",
+              segments: { type: "ws2812", strip: 0, firstLed: 1, nLeds: 50 },
+           },
+.
+           // DOF port #4 (takes three ports in the DOF Config Tool, ports 4-6)
+           {
+              // Right playfield strip; enter in DOF Config Tool under WS2812 unit 30 (first unit), port 4.
+              // This is another "vertical" strip.  If the signal wire to this one is connected at the
+              // BACK of the cabinet, it's at the "top" of the strip, so the LEDs are in "Top Down" order.
+              width 1,
+              height: 50,
+              order: "TopDownLeftRight"
+              segments: { type: "ws2812", strip: 1, firstLed: 1, nLeds: 50 },
+           },
+.
+           // DOF port #7 (takes three ports in the DOF Config Tool, ports 7-9)
+           {
+              // Back-of-playfield effects array.  This is a grid of four strips of
+              // equal width, lined up one on top of the other to form a 32x4 grid.
+              // Strips like this that run across the width of the playfield are
+              // "horizontal" to DOF, so the width is 32 and the height is 4.
+              // Let's say that the TOP strip is the one wired to the Pico, with
+              // its DIN at the left side, and that each strip is wired to the
+              // next, with one strip's DOUT connected to the next strip's DIN.
+              // This makes all four strips into one "logical" strip in Pinscape's
+              // eyes, since they're all wired to a single GPIO port as a daisy
+              // chain.  Let's also say that the strips are positioned so that
+              // the DOUT of the top strip is at the right, and connects to the DIN
+              // of the second strip ALSO AT THE RIGHT SIDE, to make the wire as
+              // short as possible.  And then the second strip's DOUT at the left
+              // side connects to the third strip's DIN right below.  So each
+              // strip ALTERNATES SIGNAL DIRECTIONS to keep the wiring short.
+              // this makes the LED order "Left to Right Alternating", and
+              // "Top Down".
+              width 32,
+              height: 4,
+              order: "LeftRightAlternateTopDown",
+              segments: { type: "ws2812", strip: 2, firstLed: 1, nLeds: 128 },
+           },
+        ],
+     },
+  }
+
+  This configuration section sets up a virtual "WS2811 Controller" for DOF's
+  use.  This makes Pinscape appear to DOF as <b>two separate devices:</b>
+  the regular Pinscape Pico unit, and a second "WS2811 Controller" unit,
+  specifically for DOF LED strip "matrix" effects.
+
+  <b>It's not necessary to set up a DOF virtual WS2811 Controller to use MX
+  effects.</b>  This object is only needed if you want to segregate your
+  LED strip ports from your regular DOF output ports in your DOF setup.
+  There's no technical reason that you have to keep the two port types
+  separate, and the separation is really only in how DOF views the ports.
+  But it might make it easier to keep track of which ports are MX ports
+  and which ports are regular device ports.  It might also make it easier
+  to follow the DOF MX tutorials, since most of those will assume that your
+  LED strips are connected to their own dedicated USB devices.
+
+  If you <b>don't</b> want to separate your MX ports into a separate imaginary
+  device on the DOF side, the alternative is to simply add your MX ports to your
+  top-level <a href="#outputs.device.type=mx"><tt>outputs[]</tt></a> list.  That sets up the
+  ports as part of a single, unified Pinscape Pico device in DOF's view.  You
+  can freely mix MX ports with regular ports in the outputs list.  To designate
+  an <tt>outputs[]</tt> port as an MX port, you set the device type to "mx",
+  as in <tt>device: { type: "mx" }</tt>.
+
+  There are two main things you have to configure for a DOF virtual WS2811
+  controller:
+  <ul>
+    <li><b>DOF MX Unit Number:</b>  This sets the unit number for the virtual
+    WS2811 LED strip controller that Pinscape Pico creates within DOF.  It's
+    a "virtual" controller in that it's not a separate USB device; it's just
+    the Pico in a different guise that DOF recognizes as an LED strip controller.
+    Creating the virtual WS2811 controller lets you follow the normal procedure
+    in the DOF Config Tool to set up LED strips, which is to add a "WS2811"
+    device in your DOF Config Tool device list, and then set up the MX effects
+    on that device's ports.
+    <li><b>LED strip ports:</b>  This is where you tell DOF how many LED
+    strips you have, how many LEDs are on each, and how they're physically
+    laid out in your cabinet.  DOF uses this information to map its visual
+    effects to the individual LEDs on the strips.
+  </ul>
+
+  DOF's basic unit for an MX effect is a rectangular grid of LED pixels.
+  At the simplest, this can be a single LED strip, in which case the grid
+  is only one pixel wide or one pixel tall.  DOF always thinks about "width"
+  and "height" in terms of <b>playfield coordinates</b>, where "up" is
+  towards the back of the playfield, "down" is towards the front, and left
+  and right are across the width of the playfield.  So:
+  <ul>
+     <li>An LED strip that runs along one side of the playfield TV is
+     a <b>vertical</b> grid, one pixel wide by <i>N</i> pixels tall,
+     with the "top" of the LED strip at the back of the cabinet
+     <li>An LED strip that runs along the back of the playfield TV is
+     a <b>horizontal</b> grid, <i>N</i> pixels wide by one pixel tell
+  </ul>
+
+  <img src="DOF-MX-Geometry.png" class="illustration">
+
+  The diagram above shows some typical LED strip layouts.  You don't
+  have to replicate this exact wiring in your own cab - do whatever's
+  most convenient in your setup. The only reason I wired
+  it with DIN at the top on one side and at the bottom on the other is
+  that I wanted to illustrate the DOF "order" setting for the different
+  cases.  Here's how you'd map the layout above to
+  DOF settings.  In each case, <i>N</i> refers to the number of LEDs
+  on the strip, so for a strip with 50 LEDs, you'd replace <i>N</i> with 50.
+  <ul>
+     <li><b>Playfield Left:</b> This is a "vertical" strip because it
+        runs up the length of the playfield, so it has a width of 1
+        and a height equal to the number of LEDs.  The signal wire to
+        the Pinscape Pico connects at the front end of the cabinet,
+        which is the "bottom" of the strip in DOF's coordinate system.
+        This means that the LEDs are arranged in "Bottom Up" order.
+        The settings are thus <tt>{ width: 1, height: <i>N</i>, order: "BottomUpLeftRight" }</tt>
+     <li><b>Playfield Right:</b> This is another vertical strip, again
+        because it runs up the length of the playfield.  The signal
+        wire to the Pico for this strip connects at the back of the
+        cabinet, which is the "top" of the strip in DOF's way of
+        thinking.  The LED order for this strip is thus "Top Down".
+        The settings are <tt>{ width: 1, height: <i>N</i>, order: "TopDownLeftRight" }</tt>
+     <li><b>Playfield Back:</b> This is a "horizontal" strip, because
+        it runs across the width of the playfield.  So set the <b>height</b>
+        to 1 for this strip, and set the width to the number of LEDs.
+        The signal wire to the Pico is connected at the left end of
+        the strip, so the LED ordering is "Left to Right".  The settings are
+        <tt>{ width: <i>N</i>, height: 1, order: "LeftRightTopDown" }</tt>
+  </ul>
+
+  You can create grids that are more than one pixel wide or tall, by arranging
+  multiple lights strips alongside one another.  For example, if you line up
+  four light strips along the back wall, you'd set the <b>height</b> of the
+  Playfield Back strip to 4.  For the width, use the number of LEDs in one
+  strip.  All of the strips have to be the same length, because DOF requires
+  grids to be rectangular, with the same number LEDs in each row and each column.
+
+  <b>Mapping to the physical layout:</b>  You also have to specify how
+  each 2D grid maps to the individual light strips that make it up.  You
+  do this with the <tt>segments</tt> array, which lets you specify one
+  or more LED strip segments.  A "segment" is simply a contiguous group
+  of LEDs on a strip.  This can be one whole strip, or it can be a portion
+  of a strip.  If two strips are wired together in a daisy chain, with the
+  "DOUT" pin of one strip connected to the "DIN" pin of the next strip,
+  Pinscape thinks of those two physically separate strips as a single
+  logical strip.  Pinscape only knows about the signal path, so any number
+  of strips that are joined together in a daisy chain count as a single
+  logical strip to Pinscape.  A "strip" as far as Pinscape is concerned
+  is exactly the same as a GPIO port: one GPIO port equals one logical strip.
+
+  <b>DOF Config Tool setup:</b>  Once you have your <tt>mx</tt> section
+  configured on the Pico, you're ready to set up MX effects in the DOF
+  Config Tool.
+  <ul>
+    <li>Open the config tool in your browser (<a href="https://configtool.vpuniverse.com/">configtool.vpuniverse.com</a>) and log in
+    <li>Go to <b>Cabinet &gt; Devices</b>
+    <li>In the drop list for <b>WS2811</b>, set this to 1.  If you already have another WS2812 controller, add one more here, and
+      be sure to set your <tt>mx.dofUnitNum</tt> accordingly: set it to 31 if Pinscape is your second WS2812 controller, 32 if 
+      it's the third, and so on
+    <li>Go to <b>Cabinet &gt; Port Assignments</b>
+    <li>In the drop list at the top, select <b>WS2811 1 - directoutputconfig30</b> - or, if you have other WS2812 controllers,
+      select the last one in the list.  Make sure the number shown at the end corresponds to your <tt>mx.dofUnitNum</tt> setting
+      in your JSON, and if not, change the JSON setting to match.  Matching this number is critical because it's how DOF links
+      the DOF Config Tool settings to the Pico.
+    <li>In the port list, assign MX effects to the ports.  Use the same port numbers
+      you entered in your <tt>mx.leds</tt> entries.  Note that each MX effect occupies
+      three consecutive ports in the DOF Config Tool list.
+    <li>Click <b>Update</b> to save changes, and click <b>Generate Config</b> to generate and download the new DOF .ini files.
+      Extract the files from the auto-downloaded ZIP file and store them in your DOF folder.
+  </ul>
+
+  <b>Terminology note: WS2811 vs WS2812:</b>  The DOF Config Tool refers
+  to these strips as WS2811 devices, whereas Pinscape uses the term WS2812.
+  The two are variations of the same technology, and they're compatible at
+  the signaling level, so Pinscape treats them as interchangeable.  I refer
+  to them as WS2812 because that's the version that's most prevalent today.
+  The DOF Config Tool uses the older name, but as far as Pinscape setup goes,
+  you can ignore the difference in terms - they're the same thing.
+
+mx.dofUnitNum number required
+  The DOF unit number for the virtual WS2812 controller that Pinscape will
+  create on the PC for access to the <tt>mx.outputs[]</tt> ports.  This
+  should be from 30 to 39, which is the unit number range that DOF reserves
+  for WS2812-type devices.
+
+  The entire purpose of this number is to tell DOF which <b>directoutputconfigXX.ini</b>
+  file it should use for Pinscape Pico's virtual WS2812 controller.  If you set
+  this to 30, DOF will use <b>directoutputconfig30.ini</b>.  Those <b>.ini</b> files
+  are generated by the DOF Config Tool, which assigns numbers starting at 30 for
+  devices under the <b>WS2811</b> category, which is the DOF Config Tool's catch-all
+  category for LED strip controllers:
+  <table>
+    <tr><th>dofUnitNum</th><th>DOF Config Tool device</th><th>.ini file</th><th>
+    <tr><td>30</td><td>WS2811 1</td><td>directoutputconfig30.init</th></tr>
+    <tr><td>31</td><td>WS2811 2</td><td>directoutputconfig31.init</th></tr>
+    <tr><td>32</td><td>WS2811 3</td><td>directoutputconfig32.init</th></tr>
+    <tr><td>...</td><td>...</td><td>...</td></tr>
+  </table>
+
+  If you don't have any other LED strip controllers in your DOF Config Tool
+  setup, simply set <tt>dofUnitNum</tt> to 30, and set the number of WS2811
+  devices in your DOF Config Tool <b>Cabinet &gt; Devices</b> page to 1.
+
+  If you already have one or more other WS2811 devices in your DOF Config
+  Tool setup, go to the <b>Cabinet &gt; Devices</b> page and increase the
+  number of WS2811 devices by 1.  Then set <tt>dofUnitNum</tt> to that
+  new updated number plus 29.
+
+  Pinscape will accept any number from 1 to 255 here, since DOF itself
+  doesn't restrict the range.  However, if you're using the DOF Config Tool
+  to set up your DOF .ini files, which is what almost everyone does,
+  you should stick to the 30-39 range that it expects.
+
+mx.outputs [object] optional
+  MX device output port list.  This configures a collection of DOF MX (LED strip)
+  output ports, for use in the DOF Config Tool under the virtual WS2811 device
+  specified by <a href="#mx.dofUnitNum"><tt>mx.dofUnitNum</tt></a>.
+
+  Each array element defines one DOF MX port, which corresponds to one logical
+  LED grid - that is, a 2D array of LEDs with a specified number of rows
+  and columns.  The first array element is DOF port #1, the second is DOF
+  port #4, the third is DOF port #7, and so on.  The port numbers advance
+  by 3 at each array element because DOF treats MX ports as RGB devices,
+  which require three consecutive ports for the three color channels.  DOF
+  doesn't really use the extra two ports for anything; it's just numbering
+  convention.  But it's wired into all of the DOF tools, so Pinscape has to
+  use the same convention.
+
+mx.outputs[].width number required
+  Specifies the width in pixels (individual LEDs) of the physical LED layout defined by this output.
+  
+  DOF thinks of an LED strip that runs across the width of the playfield (Playfield Back Effects, for example)
+  as "horizontal", so the width equals the number of LEDs on the strip.  A strip that runs down the length
+  of the playfield (Playfield Left Effects, Playfield Right Effects) is "vertical", so its width equals 1.
+
+mx.outputs[].height number required
+  Specifies the height in pixels (individual LEDs) of the physical LED layout defined by this output.
+  If your LED grid is arranged into multiple rows, specify the number of rows here.
+
+  DOF thinks of an LED strip that runs across the width of the playfield (Playfield Back Effects, for example)
+  as "horizontal", so its height is 1 (or the number of rows of strips, if you're arranging multiple
+  strips into rows).  A strip that runs down the length of the playfield (Playfield Left Effects,
+  Playfield Right Effects) is "vertical", so its width equals the number of LEDs on the strip.
+
+mx.outputs[].brightness number optional
+  The global brightness adjustment percentage for this LED array, as a percentage of the "native"
+  brightness of the effect as programmed into DOF, 0 to 100.  The default is 100, which display
+  effects at the reference brightness level programmed into DOF for each effect.
+
+  A lot of people find that densely-packed LED strips are simply too bright at full power for a
+  pin cab display, so this parameter lets you tone down the brightness across the whole strip to
+  a comfortable level.
+
+mx.outputs[].order string{table} required
+  Specifies the geometry mapping from the notional linear LED strip defined by
+  <a href="#mx.outputs.segments"><tt>segments</tt></a> to the physical 2D layout
+  defined by <tt>width</tt> and <tt>height</tt>.  This must be one of DOF's
+  layout options:
+  <table>
+    <tr><th>Name</th><th>Description</th></tr>
+    <tr><td>"LeftRightTopDown"</td><td>The first LED in the strip is at top left, then the LEDs are mapped across the top row from left to right,
+        then across the second row from left to right, etc.</td></tr>
+    <tr><td>"LeftRightBottomUp"</td><td>LEDs are mapped across the bottom row from left to right,
+        the across the second-from-bottom row left to right, etc.</td></tr>
+    <tr><td>"RightLeftTopDown"</td><td>LEDs are mapped across the top row from right to left, then across the
+        second row right to left, etc.</td></tr>
+    <tr><td>"RightLeftBottomUp"</td><td>LEDs are mapped across the bottom row from right to left, then across
+        the second-from-bottom row right to left, etc.</td></tr>
+    <tr><td>"TopDownLeftRight"</td><td>LEDs are mapped to the leftmost column top to bottom, then across the second column top to bottom, etc.</td></tr>
+    <tr><td>"TopDownRightLeft"</td><td>LEDs are mapped to the rightmost column top to bottom, the across the second-from-right
+        column top to bottom, etc.</td></tr>
+    <tr><td>"BottomUpLeftRight"</td><td>LEDs are mapped to the leftmost column, from bottom to top, then across the second column bottom to top, etc.</td></tr>
+    <tr><td>"BottomUpRightLeft"</td><td>LEDs are mapped to the rightmost column, from bottom up, then across the second-from-right column bottom up, etc.</td></tr>
+    <tr><td>"LeftRightAlternateTopDown"</td><td>LEDs are mapped to the top row left to right, then across the second row right to left, etc., alternating 
+        left/right directions on each row</td></tr>
+    <tr><td>"LeftRightAlternateBottomUp"</td><td>LEDs are mapped to the bottom row left to right, then across the second-from-bottom row
+        right to left, etc., alternating left/right directions on each row</td></tr>
+    <tr><td>"RightLeftAlternateTopDown"</td><td>LEDs are mapped to the top row right to left, then across the second row left to right,
+        etc., alternating left/right directions on each row</td></tr>
+    <tr><td>"RightLeftAlternateBottomUp"</td><td>LEDs are mapped to the bottom row right to left, then across the second-from-bottom row
+        left to right, etc., alternating left/right directions on each row</td></tr>
+    <tr><td>"TopDownAlternateLeftRight"</td><td>LEDs are mapped to the leftmost column from top to bottom, then up the second column
+        bottom to top, etc., alternating up/down directions on each column</td></tr>
+    <tr><td>"TopDownAlternateRightLeft"</td><td>LEDs are mapped to the rightmost column from top to bottom, then up the second-from-right
+        column bottom to top, etc., alternating up/down directions on each column</td></tr>
+    <tr><td>"BottomUpAlternateLeftRight"</td><td>LEDs are mapped to the leftmost column from bottom to top, then down the second column
+        from top to bottom, etc., alternating up/down directions on each column</td></tr>
+    <tr><td>"BottomUpAlternateRightLeft"</td><td>LEDs are mapped to the rightmost column from bottom to top, then down the second-from-right
+        column from top to bottom, etc., alternating up/down directions on each column</td></tr>
+  </table>
+
+mx.outputs[].fade string optional
+  Specifies the "fading curve" to use for the LED strip.  The fading curve controls
+  the rate of brightness changes during fade-in and fade-out effects.  The default
+  is "Linear".
+
+  DOF has a set of built-in fade effects that you can choose from, listed below.
+  <table>
+     <tr><th>Name</th></tr>
+     <tr><td>"Linear"</td></tr>
+     <tr><td>"Linear0To224"</td></tr>
+     <tr><td>"Linear0To192"</td></tr>
+     <tr><td>"Linear0To160"</td></tr>
+     <tr><td>"Linear0To128"</td></tr>
+     <tr><td>"Linear0To96"</td></tr>
+     <tr><td>"Linear0To64"</td></tr>
+     <tr><td>"Linear0To32"</td></tr>
+     <tr><td>"Linear0To16"</td></tr>
+     <tr><td>"InvertedLinear"</td></tr>
+     <tr><td>"SwissLizardsLedCurve"</td></tr>
+  </table>
+
+mx.outputs[].segments object|[object] required
+  Specifies the physical LED strips elements making up the 2D grid defined by
+  <tt>width</tt>, <tt>height</tt>, and <tt>order</tt>.  This can be a single
+  object if there's only one segment of one LED strip making up the grid.  Or,
+  it can be an array of objects, if you're combining several different strips
+  into a group.
+
+  If you're using a daisy chain of LED strips that are connected together,
+  with the "DOUT" pin of one strip connected to the "DIN" pin of the next
+  strip, Pinscape thinks of the whole daisy chain as a single "strip",
+  even though it's physically separated into multiple pieces.  Pinscape only
+  sees the signal path, so multiple physical strips that are wired together
+  into a single signal path look to Pinscape like a single strip with all
+  of the LEDs on all of the connected strips lined up a single row.  You
+  only need to use multiple entries in the <tt>segments</tt> if your LED
+  strips are connected to different Pico GPIO ports, or you're using
+  multiple portions of a single strip that aren't all consecutive LEDs.
+
+mx.outputs[].segments[].type="ws2812".nLeds number requires
+  The number of LEDs making up this segment.
+
+mx.outputs[].segments[].type string{"ws2812" "null"} optional
+  Sets the device type of the LED strip.  The default is "ws2812".
+
+mx.outputs[].segments[].type="null"
+  Configures the segment as a virtual device, with no physical LEDs
+  attached.  This can be used as a placeholder for testing purpose,
+  or to fill out a section of a grid that isn't physically populated.
+
+mx.outputs[].segments[].type="ws2812"
+  Maps the segment to a section of a WS2812 LED strip.  The LED
+  strip must be configured at the hardware level via a
+  <a href="#ws2812"><tt>ws2812</tt></a> configuration section.
+
+mx.outputs[].segments[].type="ws2812".strip number required
+  The index in the <a href="#ws2812"><tt>ws2812: []</tt></a> configuration
+  array of the physical LED strip used in this segment, starting at 0 for
+  the first element.  If you only have one strip configured, simply set
+  this to 0.
+
+mx.outputs[].segments[].type="ws2812".firstLed number required
+  The LED number of the first LED on the strip making up this segment.
+  LEDs are numbered from 1, starting at the "input" end of the strip
+  (the end where the signal wire from the Pico connects to the LED
+  strip's DIN pin).
+
 ws2812 object|[object] optional
-  TOC: Peripheral Devices > Smart LEDs > WS2812
-  TITLE: WS2812 Smart LEDs
+  TOC: Peripheral Devices > LED Strips > WS2812
+  TITLE: WS2812 Smart LED Strips
   EXAMPLE:
   {
      ws2812: {
@@ -6530,34 +7106,35 @@ ws2812 object|[object] optional
      },
   }
 
-  Configures one or more WS2812 smart LED strips.  WS2812 devices are
-  are RGB or RGBW (RGB plus a separate White channel) LEDs with built-in
-  data transceivers that allow a long string of LEDs to be controlled
-  through a single GPIO port.  Each LED on the strip can be individually
-  assigned a different RGB/RGBW color, with 24-bit color and brightness
-  resolution (8 bits each of red, green, and blue brightness control,
-  and an additional 8 bits for the white channel for RGBW devices).
+  Configures one or more WS2812 smart LED strips.  A WS2812 LED is an
+  RGB LED with a built-in data transceiver that lets it connect to other
+  WS2812 LEDs in a daisy chain, so that each LED on a light strip can
+  be individually controlled.  A WS2812 light strip is essentially a
+  linear dot matrix display that can show animated lighting effects
+  across the strip.
 
-  WS2812 light strips are popular toys on virtual pinball cabinets,
-  since they can display elaborate light shows with minimal wiring.
-  DOF has special support for these devices through its "matrix"
-  effects.  Pinscape Pico lets you use them, too, but it has an
-  important limitation: Pinscape treats these as ordinary output
-  devices, addressable through Pinscape's USB HID protocol for DOF
-  access.  This effectively limits the number of individual LEDs that
-  you can attach, because the USB HID protocol is relatively slow,
-  considering the high data rates needed to update a big array of
-  LED "pixels" fast enough for smooth animation.  The Pinscape HID
-  protocol can handle at most about 60,000 port updates per second,
-  which imposes a practical limit of about 100 LEDs, assuming you want
-  fast enough updates for smooth animation.  So Pinscape Pico will
-  work as a WS2812 controller for modest LED arrays - but if you
-  want to install a very large LED array, you'll be better off with
-  one of the single-purpose WS2812 controllers.  Those can handle
-  larger LED arrays because they use custom USB protocols with higher
-  data rates.  There are several open-source WS2812 projects
-  specifically built for pin cab use, and they'll work alongside
-  a Pinscape Pico unit.
+  There are several variations on WS2812 that all use the same data
+  protocol, including WS2811, WS2812B, WS2813, WS2814, and WS2815.
+  The signal format is the same on all of these, so you should be
+  able to use most strips of this type with Pinscape, using the
+  same <tt>ws2812:[]</tt> syntax in the JSON.  (Pinscape doesn't
+  have different keywords for the different types simply because
+  they're all the same as far as Pinscape is concerned.)
+
+  You can use WS2812 devices in two ways with Pinscape:
+  <ul>
+     <li>As regular output ports.   You can assign an individual
+        color channel (Red, Green, Blue) of an individual LED on a
+        WS2812 strip as an ordinary output port in your
+        <a href="#outputs"><tt>outputs[]</tt></a> list, using
+        <tt>device:{ type: <a href="#outputs.device.type=ws2812">"ws2812"</a> }</tt>.
+     <li>As a DOF "MX" device.  DOF has special handling for
+        addressable LED strips that treats an entire LED strip
+        as a dot matrix for displaying animated lighting effects.
+        Pinscape integrates with DOF MX and makes it fairly easy to
+        set up.  See the <a href="#mx"><tt>MX Controller</tt></a>
+        section.
+  </ul>
 
   <b>Configuring multiple WS2812 strips:</b>
   You can connect more than one WS2812 strip to the Pico.
@@ -6577,19 +7154,16 @@ ws2812 object|[object] optional
   <tt>strip: 1</tt> for the second, and so on.
 
   <b>Built-in NeoPixel:</b>
-  Many of the third-party Pico clones feature an on-board WS2812
-  LED, which they often refer to as a NeoPixel.  This might replace
-  the original Pico's monochrome LED, or it might be in addition
-  to the usual LED.  In either case, you can configure an on-board
-  WS2812 for use with Pinscape using the <tt>ws2812</tt> object
-  the same way as for external LED strips; you just need to know the
-  GPIO port that's internally wired to the on-board LED's data
-  input (DIN) pin.  That information should ideally be in the
-  documentation your vendor provided, but clones don't usually
-  come with a lot of documentation, so you might have to guess.
-  If so, the most likely ports are GPIO 23 and GPIO 16.   Most of
-  the full-size Pico clones (the ones that look basically like the
-  original Pico, with the same header pin layout) use GPIO 23.  The
+  Many of the third-party Pico clones feature an on-board WS2812 LED, which
+  they sometimes call a NeoPixel.  You can configure an on-board WS2812 for
+  use with Pinscape using the <tt>ws2812</tt> object the same way as for
+  external LED strips.  You just need to know the GPIO port that's
+  internally wired to the on-board LED's data input (DIN) pin.  That
+  information should ideally be in the documentation your vendor provided,
+  but clones don't usually come with a lot of documentation, so you might
+  have to guess.  If so, the most likely ports are GPIO 23 and GPIO 16.
+  Most of the full-size Pico clones (the ones that look basically like
+  the original Pico, with the same header pin layout) use GPIO 23.  The
   RP2040-Zero (a very small RP2040 board with two rows of 9 header pins)
   and its clones usually use GPIO 16.  But those are just the most common
   setups, so check with your vendor if neither of those work.
@@ -6598,8 +7172,8 @@ ws2812 object|[object] optional
   If you're using a clone with a built-in WS2812 LED, you can configure the
   WS2812 as your <a href="#rgbStatusLight">Pinscape RGB status light</a>.
   Configure the the LED itself with the <tt>ws2812</tt> section,
-  then configure <tt>rgbStatusLight</tt> to use the WS2812 as its
-  physical output device:
+  then configure <tt>rgbStatusLight</tt> to use the WS2812 for its
+  three color channels:
   <pre>
   rgbStatusLight: {
     red: { type: "ws2812", strip: 0, port: "1R", },
@@ -6608,55 +7182,132 @@ ws2812 object|[object] optional
   },
   </pre>
 
-  <b>Wiring:</b>  Connecting a WS2812 LED strip requires a
-  voltage level shifter, to bridge the gap between the Pico's 3.3V
-  logic and the WS2812's 5V logic.  The most common solution, which
-  is fairly easy to build, is to use a 74HCT125 chip, which can
-  accept 3.3V logic input and generate 5V logic output.  These
-  chips are widely available, and they come in a through-hole
-  version, SN74AHCT125N, which is easy to work with on breadboards
-  and for hand-soldering.  That makes it a great solution for DIY
-  builds.  The only extra parts you need are:
+  <b>Wiring:</b>  WS2812 devices use 5V logic, which isn't directly
+  compatible with the Pico's 3.3V logic.  The best way to bridge the
+  gap is with a voltage level shifter circuit.  There are several
+  ways to build this, but the most common approach among DIYers is
+  to use a 74HCT125 "buffer" chip.  These chips are compatible with
+  both 3.3V logic input and 5V logic output, so they perfectly
+  solve the voltage difference problem.  And they're available in a
+  through-hole version, SN74AHCT125N, which is easy to work with on
+  breadboards and for hand-soldering.  So I think it's the best
+  solution
+  
+  Here's a full list of what you need:
 
   <ul>
+    <li>One or more WS2812B LED strips
+    <li>A power supply matching the LED strip voltage, with a high enough
+      Amps rating to handle the number of LEDs on the the LED strip
+      (usually 60mA times the number of LEDs)
     <li>One SN74AHCT125N chip
     <li>One 0.1uF ceramic capacitor
   </ul>
 
-  Both parts can be bought at Amazon, eBay, Mouser, or DigiKey.
+  All of these parts can be found on Amazon and eBay.
 
   Here's the wiring plan:
 
-  <ul>
-    <li>Connect a Pico GPIO to 74HCT125 input pin "1A" (pin 2)
-    <li>Connect 74HCT125 output pin "1Y" (pin 3) to the WS2812 strip's DIN pin
-    <li>Connect the WS2812 5V and GND pins to a suitable 5V power supply
-    <li>Connect 74HCT125 "VCC" (pin 14) to the 5V LED power supply (+)
-    <li>Connect 74HCT125 "GND" (pin 7) to the 5V LED power supply (-)
-    <li>Connect 74HCT125 "1OE" (pin 1) to the 5V LED power supply (-)
-    <li>Connect one of the Pico's GND pins to the 5V LED power supply (-)
-    <li>Recommended: Connect a 0.1uF ceramic disc capacitor between the
-      74HCT125 chip's VCC and GND pins (pins 14 and 7), as close to the
-      chip as possible
-  </ul>
-
-  An LED strip can consume a lot of power, so you should never
-  power the LED strip from any of the Pico's power pins, nor
-  from the USB bus power.  An LED strip should always be powered
-  directly from a high-current power supply, with enough wattage
-  to satisfy the LED strip's requirements.  To estimate the
-  required power, multiply the number of LEDs on the strip by
-  0.06.  The result is the <b>minimum</b> number of Amps that
-  the 5V power supply must be rated for.  It's a good idea to add
-  a couple of Amps to the result as a margin of safety, because
-  manufacturers can be optimistic in their quoted ratings, plus
-  it's hard on any device to operate it right at its limits.
-  For example, an LED strip with 100 LEDs requires at least 6A,
-  so you should use a power supply rated for at least 8A.  It's
-  fine to use a power supply rated higher than what you need.
-
   <img src="WS2812-wiring.png" class="circuit-diagram">
 
+  <ul>
+    <li>Connect a Pico GPIO to 74HCT125 input pin "1A" (pin 2).
+      You can select any GPIO that's not needed for other uses.
+      Enter the selected GPIO number in the JSON for <tt>ws2812.din</tt>.
+    <li>Connect 74HCT125 output pin "1Y" (pin 3) to the WS2812 strip's DIN pin
+    <li>Connect 74HCT125 "VCC" (pin 14) to the Pico's VBUS
+    <li>Connect 74HCT125 "GND" (pin 7) to a Pico GND pin
+    <li>Connect 74HCT125 "1OE" (pin 1) to a Pico GND pin
+    <li>Connect the WS2812 +V and GND pins to a suitable LED power supply
+    <li>Connect the LED power supply (-) to a Pico GND pin
+    <li>Connect a 0.1uF ceramic disc capacitor between the
+      74HCT125 chip's VCC and GND pins (pins 14 and 7), as close to pin 14
+      (VCC) as possible.  The capacitor isn't absolutely required, but the
+      74HCT125 data sheet recommends it for more stable operation.
+    <li>The 74HCT125 data sheet recommends connecting unused inputs (all of
+      the other "A" and "OE" pins) to either ground or 5V.
+  </ul>
+
+  Each 74HCT125 chip has four independent input/output
+  drivers, so you can use a single chip to interface up to four
+  WS2812 strips to the Pico.  Each strip needs a separate GPIO
+  port for its DIN signal.  In the wiring plan above, when
+  connecting the second strip, use 74HCT125 pins 2A and 2Y in
+  place of 1A/1Y.  For the third strip, use pins 3A and 3Y,
+  and for the fourth, 4A and 4Y.
+
+  <b>LED power supply:</b>
+  LED strips can draw a lot of power, so make sure you use
+  a power supply with a high enough Amps/Watts rating.  The
+  vendor should tell you the minimum rating; if they don't,
+  you can estimate it for most strips by multiplying the
+  number of LEDs by 60mA, which is the typical current load
+  at full brightness for this type of LED.  For example, for
+  an LED strip with 100 LEDs, 100 x 60mA comes to 6A.  It's
+  a good idea to add a couple of Amps as a safety margin,
+  so I'd look for a power supply rated for 8A or higher.
+
+  Important: different light strips require different power
+  supply voltages.  There are variants that run on 5V, 12V,
+  and 24V.  The required voltage is usually printed right on
+  the strip, next to each of the copper power input pads.
+  The power supply voltage must exactly match the strip's
+  voltage.
+
+  <img src="WS2812-voltage-marking.png" class="circuit-diagram">
+
+  Regardless of the LED strip's power supply voltage, though,
+  always use 5V to power the 74HCT125 chip, by powering it
+  from the Pico's VBUS as shown in the wiring diagram.
+
+ws2812.parallel bool optional
+  Set this property to <tt>true</tt> to put the port in "parallel"
+  mode.  The default is false, which leaves the port in standard
+  mode.
+
+  In parallel mode, Pinscape shares Pico hardware resources among
+  two or more WS2812 port drivers.  In standard mode, each WS2812
+  GPIO port consumes one Pico DMA channel and one PIO state machine
+  (SM) unit.  Both of these are limited resources on the Pico that
+  are also needed for a number of other chips and sensors that
+  Pinscape supports, so it's possible to run out of them if you're
+  using the Pico to control several WS2812 strips, and simultaneously
+  using multiple other external chips that require DMA and/or PIO
+  resources.  Parallel mode can help, because in parallel mode, a
+  whole group of WS2812 GPIO ports only use a single DMA channel
+  and a single PIO unit.  This lets you run multiple WS2812 chains
+  without tying up all of the Pico's hardware resources just for
+  those.
+
+  The big limitation on parallel mode is that ports can only
+  be combined into these resource-sharing groups when their
+  GPIO ports are consecutive.  For example, if you have four
+  LED strips, and they're on ports GP4, GP5, GP6, and GP7,
+  all four can share hardware resources by placing all four
+  in parallel mode.   Non-consecutive GPIO ports can't share
+  resources, though; any gap between GPIO ports would prevent
+  the ports from running in parallel.
+
+  Parallel mode requires the CPU to do more work than in standard
+  mode, where virtually all of the work is done by the off-CPU
+  hardware units.  The Pinscape software goes to some trouble to
+  do the added CPU work "in the background" and as invisibly as
+  possible, so in principle, you shouldn't see any performance
+  degradation in any other Pinscape functions.  Even so, this is
+  a definite resource trade-off, so standard mode might be
+  preferable as long as you're not seeing any resource contention
+  with other devices.  Parallel mode is indicated if you see
+  errors in the log about insufficient DMA or PIO resources.
+
+  It's fine to mix parallel and standard-mode ports.
+  Parallel mode has less of an advantage for ports driving
+  LED strips with 8 LEDs or fewer, because such short strips
+  don't require a DMA channel (but they do require a PIO).
+  If you're using a Pico with an on-board NeoPixel, for example,
+  which amounts to an LED "strip" with just one LED, it's
+  usually best to leave that port in standard mode, even if
+  you have several longer strips that would benefit from
+  parallel mode.
 
 ws2812.din number required
   The GPIO pin number connected to the WS2812's DIN (Data In) pin.
@@ -6664,47 +7315,51 @@ ws2812.din number required
 ws2812.nLeds number required
   The number of LEDs in the LED strip.
 
-ws2812.format string{"rgb" "rgbw"} optional
-  Sets the format of the WS2812 data.  The default is "rgb", which
-  selects the standard 3-channel RGB LED type.  "rgbw" selects
-  the less common 4-channel RGBW (RGB plus White) type.
+ws2812.format string{"rgb" "rbg" "grb" "gbr" "bgr" "brg" "rgbw" "rgwb" "rbgw" "rbwg" "rwbg" "rwgb" "bgrw" "bgwr" "brgw" "brwg" "bwrg" "bwgr" "grbw" "grwb" "gbrw" "gbwr" "gwbr" "gwrb" "wrbg" "wrgb" "wgrb" "wgbr" "wbrg" "wbgr"} optional
+  Sets the format of the WS2812 data.  This specifies the bit
+  ordering of the native bit protocol that the LEDs use for their
+  serial data signal.  Standard WS2812 devices use "grb" ordering,
+  which is the default if this isn't specified.  Some LEDs have
+  a fourth channel for white, which you can specify in the format
+  string with "w", as in "grbw".  This only needs to be set for
+  non-standard LED strings that use a bit ordering different from
+  the standard GRB format.
 
 ws2812.freq number optional
-  Sets the WS2812 protocol bit rate in Hz.  The default is 800000,
-  which is the standard for official WS2812B devices.  This should only
-  be changed if you're using a non-standard LED strip that uses a different
-  bit rate.  The timing requirements are hardwired into the LEDs, and
-  tend to be quite rigid, so you have to exactly match the data rate
-  that your LEDs use.  The frequency is given in terms of the bit rate
-  at the protocol level; the standard protocol specifies signal timing
-  of 1.25us per bit, which works out to 800,000 bits per second.
+  Sets the bit rate in Hz for the WS2812 data signal.  The default is 800000,
+  which is the standard rate that almost all WS2812 devices and clones use.
+  The frequency is given in terms of the bit rate at the protocol level;
+  the standard protocol specifies signal timing of 1.25us per bit, which
+  works out to 800,000 bits per second.
+
+  The setting must exactly match the native bit frequency of the LEDs.
+  The native frequency is hard-wired into the LEDs, so it's not something
+  you can change in software; this parameter doesn't reprogram the LEDs,
+  but rather conforms the Pico to the speed the LEDs require.  This
+  setting should only be changed when using a non-standard LED strip
+  with a non-standard bit rate.
 
 ws2812.refresh number optional
   Sets the refresh rate in Hz.  This is the number of times per second
-  that Pinscape updates the LED strip.  Valid values are 1 to 1000 Hz;
-  the default is 200 Hz, which should be fast enough for smooth
-  animation and fade effects.  This can be increased if desired, but
-  be aware that higher rates place a higher load on the Pico CPU.
-  The fastest possible rate is a function of how many LEDs are on
-  the strip, and the data transmission rate; each LED on the chain
-  requires transmitting 24 bits (or 32 bits for an RGBW strip) on
-  each cycle, so the highest possible frequency is f/(N*24) or
-  f/(N*32), where f is the bit rate in Hz and N is the number of
-  LEDs.  For example, with 100 LEDs on a standard 800 kHz chain,
-  the highest possible refresh rate is 333 Hz.  Pinscape will
-  accept configuration values that are higher than what's physically
-  possible with the specific run-time layout, but the actual rate
-  used in that case will be the maximum allowed by the protocol.
+  that Pinscape updates the LED strip with new brightness levels.  Faster
+  refresh rates make fades and animation effects look smoother.  Valid
+  values are 1 to 1000 Hz; the default is 200 Hz, which should be fast
+  enough for smooth effects.  This can be increased if desired, but
+  there's probably no visual benefit to higher rates, and higher rates
+  come at the cost of a slightly higher CPU load on the Pico.
 
-  Note that WS2812 devices hold their last settings between refresh
-  cycles, so the refresh rate doesn't affect "flicker" for lights
-  that aren't changing brightness.  Even if you set an extremely
-  low refresh rate, such as 1 Hz, the LEDs won't flicker.  The
-  only visible effect the refresh rate has is how quickly the chain
-  is updated during animation effects.  It's effectively the "frames
-  per second" rate for animations to the LED array.  Lower rates
-  will make animations look jerkier, and higher rates will make
-  animations look smoother.
+  The refresh rate is inherently limited by the number of LEDs on the
+  strip, since the  WS2812 protocol requires a fixed amount of time
+  per LED to transmit the data for each refresh cycle.  For a standard
+  WS2812 (24-bit RGB, 800 kHz bit rate), the transmission time equals
+  30us times the number of LEDs on the strip, plus a minimum of 50us
+  between cycles.  For example, a strip with 100 LEDs requires about
+  30ms per cycle, which sets a maximum refresh rate of 333 Hz.  Pinscape
+  accepts configuration values that are higher than what's physically
+  possible with the number of LEDs on the strip without errors, but if
+  you do exceed the physical limit, Pinscape will automatically use the
+  lower limiting rate instead.
+  
 
 expansionBoard object optional
   TOC: Expansion Board

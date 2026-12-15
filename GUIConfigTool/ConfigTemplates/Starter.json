@@ -1104,10 +1104,10 @@
     //
     // "74hc165": {
     //     nChips: 2,       // the numer of chips chained together in the daisy chain
-    //     shld: 6,         // GPIO port number connected to 74HC165 SH/LD (shift/load) pin
-    //     clk: 7,          // GPIO port number connected to 74HC165 CLK (serial clock) pin
-    //     ser: 8,          // GPIO port number connected to 74HC165 SER (serial data) pin
-    //     loadPolarity: false,   // SH/LD logical level; always false for 74HC165
+    //     load: 6,         // GPIO port number connected to 74HC165 Shift/Load pin (SH/LD or /PL) pin
+    //     shift: 7,        // GPIO port number connected to 74HC165 Shift Clock (CLK or CP) pin
+    //     data: 8,         // GPIO port number connected to 74HC165 Serial Data (QH or Q7) pin
+    //     loadPolarity: false,   // Load pin logical level; false for 74HC165
     // },
 
 

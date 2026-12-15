@@ -176,6 +176,7 @@ add_executable(
     PWMManager.cpp
     ADCManager.cpp
     TVON.cpp
+    MX.cpp
     Devices/Accel/LIS3DH.cpp
     Devices/Accel/LIS3DSH.cpp
     Devices/Accel/MC3416.cpp

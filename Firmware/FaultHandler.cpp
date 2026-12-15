@@ -127,7 +127,7 @@ struct FaultData
         void Log()
         {
             // log the CPU state
-            ::Log(LOG_INFO, "CPU Hard Fault exception data: core: %d, cause: %s (code %d), extra data: %08lX, pc: %08lX\n",
+            ::Log(LOG_INFO, "CPU Fault exception data: core: %d, cause: %s (code %d), extra data: %08lX, pc: %08lX\n",
                   core, cause > 0 && cause < _countof(causeName) ? causeName[cause] : "Invalid", cause, extraData, exc.pc);
             ::Log(LOG_INFO, ". r0: %08lX, r1: %08lX, r2:  %08lX, r3:  %08lX, r4:  %08lX, r5: %08lX, r6: %08lX, r7: %08lX\n",
                   exc.r0, exc.r1, exc.r2, exc.r3, regs.regs4_7[0], regs.regs4_7[1], regs.regs4_7[2], regs.regs4_7[3]);
@@ -148,7 +148,7 @@ struct FaultData
         // write the crash data to a command console
         void LogTo(CommandConsole *c)
         {
-            c->Print("Hard Fault exception data: Core: %d, Cause: %s (code %d), Extra data: %08lX, pc: %08lX\n",
+            c->Print("CPU Fault exception data: core: %d, cause: %s (code %d), extra data: %08lX, pc: %08lX\n",
                      core, cause > 0 && cause < _countof(causeName) ? causeName[cause] : "Invalid", cause, extraData, exc.pc);
             c->Print("CPU state at exception:\n"
                      "  r0: %08lX, r1: %08lX, r2:  %08lX, r3:  %08lX, r4:  %08lX, r5: %08lX, r6: %08lX, r7: %08lX\n",
@@ -204,8 +204,8 @@ extern "C" {
     extern uint8_t __StackTop, __StackBottom, __StackOneTop, __StackOneBottom;
 }
 
-// Fault handler callback.  The hard fault handler decodes the processor state
-// information on the stack and invokes this callback.
+// Fault handler callback.  Dcodes the processor state information on
+// the stack and invokes this callback.
 extern "C" void faultHandlerWithExcFrame(struct CortexExcFrame *exc, uint32_t cause, uint32_t extraData, struct CortexPushedRegs *pushedRegs)
 {
     // collect the data into the persistent buffer

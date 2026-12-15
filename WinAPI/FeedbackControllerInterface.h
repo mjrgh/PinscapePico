@@ -370,6 +370,7 @@ namespace PinscapePico
 			// got the desired report type - decode it
 			return Decode(reply, rawReply);
 		}
+		bool QueryRaw(const FeedbackRequest &req, FeedbackReport &reply, std::function<bool(const FeedbackReport&)> match, DWORD timeout_ms);
 		bool QueryRaw(const FeedbackRequest &req, FeedbackReport &reply, uint8_t replyType, DWORD timeout_ms);
 
 		// Decode a device ID report.  Returns true on success,
@@ -386,6 +387,7 @@ namespace PinscapePico
 			uint16_t plungerType;     // plunger type (PinscapePico::FeedbackControllerReport::PLUNGER_xxx)
 			uint16_t ledWizUnitMask;  // LedWiz unit mask (each bit represents a virtual LedWiz unit number,
 									  // starting at unit #1 for the low-order bit)
+			uint8_t dofMXUnitNum;     // DOF MX (WS2812 LED strip) Controller unit number, 30-39, 0 if MX not configured
 
 			// Nudge device dynamic range, in 'g' units: 1 means +/- 1g, and so
 			// on, up to 0x10 for +/- 16g.  Zero means that no nudge device is
@@ -460,6 +462,50 @@ namespace PinscapePico
 			IRCommandReceived command;
 		};
 		bool Decode(IRReport &ir, const FeedbackReport &rpt);
+
+		// Decode an MX configuration report
+		bool Decode(MXPortConfig &mx, const FeedbackReport &rpt);
+
+		// Retrieve the MX (LED strip) configuration.  Returns true
+		// on success, false if the request fails or times out.  On
+		// success, the vector is populated with MX descriptors for
+		// all configured MX ports.
+		bool QueryMXConfig(std::vector<MXPortConfig> &mx, DWORD timeout_ms = INFINITE);
+
+		// MX user-defined fading curve description.
+		//
+		// Pinscape provides two ways for users to define custom
+		// fading curves:
+		//
+		// - By name, referencing a fading curve defined on the PC
+		//   side in the DOF XML cabinet configuration file.  In
+		//   this case, the Pico stores ONLY the name, as the
+		//   fading curve data are stored on the PC.  Only the
+		//   'name' field in the MXFadingCurve struct will be
+		//   populated when querying this type of curve.
+		// 
+		// - By value, specifying the full 256-element curve data
+		//   array on the Pico side.  In this case, no name is
+		//   assigned on the Pico; the Pico stores only the data.
+		//   In the MXFadingCurve struct, only the data[] array
+		//   will be populated, and the name will be blank.
+		//
+		struct MXFadingCurve
+		{
+			// Name assigned by the user
+			std::string name;
+
+			// Fading curve data
+			uint8_t data[256];
+		};
+
+		// Query MX user-defined fading curves.  In an MXConfigReport,
+		// user-defined fading curves are assigned identifier numbers
+		// in the range 128-255.  This queries the details.  This can
+		// only be used for user-defined curves; it returns failure
+		// for DOF built-in curves, since those are DOF internals that
+		// we can't assume will never change.
+		bool QueryMXFadingCurve(MXPortConfig::FadingCurve id, MXFadingCurve &fc, DWORD timeout_ms = INFINITE);
 
 	protected:
 		// protected constructor - create this object via the

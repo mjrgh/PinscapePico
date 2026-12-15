@@ -103,7 +103,7 @@ void C74HC595::Configure(JSONParser &json)
             char jsonLocus[32];
             snprintf(jsonLocus, _countof(jsonLocus), "74hc595[%d].enable", index);
             enablePort.reset(OutputManager::ParseDevice(
-                jsonLocus, Format("74HC595 (/OE)", index), json, enableVal, false, true));
+                jsonLocus, -1, Format("74HC595 (/OE)", index), json, enableVal, false, true));
 
             // abort on failure
             if (enablePort == nullptr)

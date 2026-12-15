@@ -109,6 +109,7 @@
 #include "NightMode.h"
 #include "TVON.h"
 #include "TimeOfDay.h"
+#include "MX.h"
 #include "Nudge.h"
 #include "Plunger/Plunger.h"
 #include "IRRemote/IRCommand.h"
@@ -244,7 +245,121 @@ uint16_t USBIfc::FeedbackController::GetReport(hid_report_type_t type, uint8_t *
         // Check for pending input report requests.  Give first priority
         // to current one-off requests; if there are none of those, send
         // status if we're in continuous status reporting mode.
-        if ((pendingInputReports & 0x00000001) != 0)
+        if (pendingMXReports.size() != 0)
+        {
+            // MX configuration report - retrieve and consume the config
+            // index that we're reporting on
+            uint8_t index = pendingMXReports.front();
+            pendingMXReports.pop_front();
+            Log(LOG_DEBUGEX, "Feedback controller: sending MX config report for index %d\n", index);
+
+            // Start with the report ID and index.  The index is the
+            // same value the host sent in the query request; we report
+            // this back so that the host can correlate the reply with
+            // the request.
+            *p++ = FeedbackReport::RPT_MX_CONFIG;
+            *p++ = index;
+
+            // if MX is configured and the index is valid, fill in the
+            // report; otherwise leave it empty (all zeroes) to indicate
+            // that the index is out of range
+            if (index < dofmx.ports.size())
+            {
+                // get the port
+                auto &port = dofmx.ports[index];
+
+                // populate flag bits
+                uint8_t flags = port.dofColorFormat;
+                if (port.dofIfc == DOFMX::Port::DOFIfc::WS2811) flags |= 0x80;
+                
+                // populate the report
+                *p++ = flags;
+                *p++ = port.dofPort;
+                PutUInt16(p, port.width);
+                PutUInt16(p, port.height);
+                *p++ = port.arrangement;
+                *p++ = static_cast<uint8_t>(std::min(port.refreshInterval_us/1000U, 255U));
+                *p++ = port.brightness;
+                *p++ = port.fadingCurveID;
+            }
+        }
+        else if (pendingMXFades.size() != 0)
+        {
+            // build an MX Fading Curve report
+            *p++ = FeedbackReport::RPT_MX_FADING_CURVE;
+
+            // add the curve ID, which always matches the request
+            auto &f = pendingMXFades.front();
+            *p++ = f.id;
+
+            // look up the curve
+            int idx = f.id - 128;
+            if (idx >= 0 && static_cast<size_t>(idx) < dofmx.curvesById.size())
+            {
+                // The curve exists.  If we're at sequence 0, and the curve
+                // has local data, start sending data from sequence 1;
+                // otherwise send a sequence 0 report with the name.  For
+                // sequence 2 through 5, send the next data section.
+                auto &curve = dofmx.curvesById[idx];
+                if (f.seq == 0)
+                {
+                    if (curve.hasData)
+                    {
+                        // This is a locally-defined curve containing data
+                        // stored on the Pico.  Report the contents of the
+                        // curve data to the host to instantiate in DOF.
+                        // This requires a multi-part report, so start at
+                        // the first data packet with sequence == 1.
+                        f.seq = 1;
+                    }
+                    else
+                    {
+                        // We have no local curve data, so this is just
+                        // a reference by name to a curve defined in the
+                        // DOF configuration file on the host.  We only
+                        // need to report the name, which we indicate by
+                        // setting the sequence number to 0.
+                        Log(LOG_DEBUGEX, "Feedback controller: sending MX Fading Curve #%d \"%s\", ref by name\n",
+                            idx, curve.name.c_str());
+                        *p++ = 0;  // sequence 0
+                        size_t nameCopyLen = std::min(curve.name.size(), 60U);
+                        memcpy(p, curve.name.c_str(), nameCopyLen);
+                        p += nameCopyLen;
+
+                        // this concludes the request
+                        pendingMXFades.pop_front();
+                    }
+                }
+
+                // If we're in sequence 1 through 5, send the next data
+                // block from the locally-defined curve data.
+                if (f.seq != 0)
+                {
+                    // Send the next data chunk.  Each chunk is 60 bytes, except
+                    // the last, which runs to the end of the 256 bytes.
+                    Log(LOG_DEBUGEX, "Feedback controller: sending MX Fading Curve #%d \"%s\", data part %d\n",
+                        idx, curve.name.c_str(), f.seq);
+                    *p++ = f.seq;
+                    int copyOfs = f.seq * 60;
+                    int copyLen = std::min(256 - copyOfs, 60);
+                    memcpy(p, &curve.data[copyOfs], copyLen);
+
+                    // advance to the next sequence, and close the request when done
+                    if (++f.seq > 5)
+                        pendingMXFades.pop_front();
+                }
+            }
+            else
+            {
+                // No such curve - send an empty name report (that is, a
+                // report with sequence 0 and an empty name string)
+                *p++ = 0;
+
+                // this concludes the reply
+                pendingMXFades.pop_front();
+            }
+        }
+        else if ((pendingInputReports & 0x00000001) != 0)
         {
             // build an ID report
             Log(LOG_DEBUGEX, "Feedback controller: sending ID report\n");
@@ -295,6 +410,9 @@ uint16_t USBIfc::FeedbackController::GetReport(hid_report_type_t type, uint8_t *
             *p++ = static_cast<uint8_t>(VERSION_MAJOR);
             *p++ = static_cast<uint8_t>(VERSION_MINOR);
             *p++ = static_cast<uint8_t>(VERSION_PATCH);
+
+            // add the DOF MX controller unit number
+            *p++ = unitID.dofMXUnitNum;
 
             // report request fulfilled
             pendingInputReports &= ~0x00000001;
@@ -450,6 +568,18 @@ void USBIfc::FeedbackController::SetReport(hid_report_type_t type, const uint8_t
         }
         break;
 
+    case FeedbackRequest::REQ_MX_CONFIG:
+        // MX CONFIG <Index:BYTE>
+        // Query an MX configuration report for this index
+        pendingMXReports.emplace_back(buf[1]);
+        break;
+
+    case FeedbackRequest::REQ_MX_FADING_CURVE:
+        // MX FADING CURVE <Index:BYTE>
+        // Query an MX fading curve for this index
+        pendingMXFades.emplace_back(buf[1]);
+        break;
+
     case FeedbackRequest::REQ_NIGHT_MODE:
         // NIGHT MODE <Engage:BYTE>
         switch (buf[1])
@@ -533,8 +663,15 @@ void USBIfc::FeedbackController::SetReport(hid_report_type_t type, const uint8_t
         break;
 
     case FeedbackRequest::REQ_ALL_OFF:
-        // ALL PORTS OFF
-        OutputManager::AllOff();
+        // ALL PORTS OFF  <Flags:BYTE>
+        //
+        // Flags:
+        //
+        //   0x01   0 = regular Output Manager ports; 1 = MX ports
+        if ((buf[1] & 0x01) != 0)
+            dofmx.AllOff(DOFMX::Port::DOFIfc::WS2811);
+        else
+            OutputManager::AllOff();
         break;
 
     case FeedbackRequest::REQ_SET_PORT_BLOCK:
@@ -594,6 +731,66 @@ void USBIfc::FeedbackController::SetReport(hid_report_type_t type, const uint8_t
             const uint8_t *sp = &buf[3];
             for (int i = 0 ; i < n ; ++i)
                 OutputManager::SetLedWizPBA(portNum++, *sp++);
+        }
+        break;
+
+    case FeedbackRequest::REQ_SET_MX_PORTS:
+        // SET MX PORTS <MXConfigIndex:BYTE> <Data:BYTE[61]>
+        {
+            // get the config index in the first byte
+            int configIndex = buf[1];
+
+            // process the port elements
+            for (int i = 2, baseLED = 0 ; i < 63 ; )
+            {
+                // First LED number - one byte if bit 0x80 is zero,
+                // two bytes if bit 0x80 is one
+                int led = buf[i++];
+                if ((led & 0x80) != 0 && i < 63)
+                    led = (led & 0x7F) | (buf[i++] << 7);
+
+                // led == 0 means end of message
+                if (led == 0)
+                    break;
+
+                // the First LED field is a delta from the "base value",
+                // so add in the base value
+                led += baseLED;
+
+                // Count/flags - one byte if bit 0x40 is zero,
+                // two bytes if bit 0x40 is one
+                if (i >= 63) break;
+                int count = buf[i++];
+                bool isRepeating = ((count & 0x80) != 0);
+                count &= 0x7F;
+                if ((count & 0x40) != 0 && i < 63)
+                    count = (count & 0x3F) | (buf[i++] << 6);
+
+                // the "base value" for the next message element is
+                // the last led number of the current set
+                baseLED = led + count - 1;
+
+                // read the RGB values, according to the repeat flag
+                if (isRepeating)
+                {
+                    // One RGB value, repeated for <count> ports.  The native
+                    // formats are all 24 bits left-justified in a 32-bit field.
+                    if (i >= 60) break;
+                    uint32_t val = (buf[i] << 24) | (buf[i+1] << 16) | (buf[i+2] << 8);
+                    i += 3;
+                    for (int j = 0 ; j < count ; ++j, ++led)
+                        dofmx.SetNative(configIndex, led, val);
+                }
+                else
+                {
+                    // separate RGB values per port
+                    for (int j = 0 ; j < count && i <= 60 ; ++j, ++led, i += 3)
+                    {
+                        uint32_t val = (buf[i] << 24) | (buf[i+1] << 16) | (buf[i+2] << 8);
+                        dofmx.SetNative(configIndex, led, val);
+                    }
+                }
+            }
         }
         break;
     }

@@ -71,6 +71,7 @@ public:
 			GPIO,		// a number referring to a GPIO port
 			ADCGPIO,	// a number referring to an ADC-capable GPIO port
 			Array,      // array of subtypes
+			Null,       // explicit null object
 		};
 
 		// mappings from primitive type to string and back

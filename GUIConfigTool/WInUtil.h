@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <Windows.h>
 #include <windowsx.h>
+#include <Uxtheme.h>
 #include <gdiplus.h>
 
 // -----------------------------------------------------------------------
@@ -264,3 +265,30 @@ public:
 	void SetTextColor(HDC hdc) const { ::SetTextColor(hdc, color); }
 };
 
+// -----------------------------------------------------------------------
+//
+// Combo box theme
+//
+// Combo box theme data
+class ComboBoxTheme
+{
+public:
+	~ComboBoxTheme() { if (hTheme != NULL) CloseThemeData(hTheme); }
+
+	void Open(HWND hwnd);
+
+	// Draw the border, which also fills the background
+	void DrawBorder(HDC hdc, const RECT *rc, bool enabled, bool focus, bool hot);
+
+	// Draw the drop button.  Note that 'rc' is the RECT for the whole
+	// control; we'll automatically adjust this to the correct size and
+	// placement for the button within the overall control rect.
+	void DrawArrow(HDC hdc, const RECT *rc, bool enabled, bool pressed, bool hot);
+
+	// theme object
+	HTHEME hTheme;
+
+	// cached width and height of the drop button
+	int dropButtonWidth = 0;
+	int dropButtonHeight = 0;
+};

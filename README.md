@@ -202,7 +202,7 @@ at a time, without any SMD soldering.
 Details: [Data Sheet](http://mjrnet.org/pinscape/PWMWorker/DataSheet/PWMWorkerDataSheet.htm); [Project subtree](PWMWorker).
 
 * WS2812 addressable light strip support, with plug-and-play DOF MX integration
-(New in version 1.0.4, and requires a DOF update; see <a href="Notes/DOF-MX-Soupport.md">DOF MX Support</a>)
+(New in version 1.0.4, and requires a DOF update; see <a href="Notes/DOF-MX-Support.md">DOF MX Support</a>)
 
 * Support for button inputs directly through Pico GPIO ports, as well as through
 74HC165 shift registers and PCA9555 GPIO expanders

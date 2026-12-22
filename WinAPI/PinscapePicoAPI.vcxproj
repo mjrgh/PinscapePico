@@ -23,6 +23,7 @@
     <ClCompile Include="RP2BootLoaderInterface.cpp" />
     <ClCompile Include="FeedbackControllerInterface.cpp" />
     <ClCompile Include="PinscapeVendorInterface.cpp" />
+    <ClCompile Include="WorkerVendorInterface.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="FeedbackControllerInterface.h" />
@@ -31,6 +32,7 @@
     <ClInclude Include="PinscapeVendorInterface.h" />
     <ClInclude Include="RP2BootLoaderInterface.h" />
     <ClInclude Include="Utilities.h" />
+    <ClInclude Include="WorkerVendorInterface.h" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>

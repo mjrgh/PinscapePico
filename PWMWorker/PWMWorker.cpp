@@ -125,18 +125,6 @@
 // value and thus never trigger the timer.
 //
 
-// Define as non-zero if USB logging is desired.  This will initialize
-// stdio on the USB connection, with the startup connection delay
-// defined in CMakeLists.txt to ensure that a terminal is attached
-// before we start generating any messages.
-#define ENABLE_USB_LOGGING  0
-#if ENABLE_USB_LOGGING
-#define IF_USB_LOGGING(x) x
-#else
-#define IF_USB_LOGGING(x)
-#endif
-
-
 // standard library headers
 #include <stdio.h>
 #include <stdint.h>
@@ -160,6 +148,8 @@
 #include <hardware/timer.h>
 #include <hardware/watchdog.h>
 #include <hardware/sync.h>
+#include <hardware/flash.h>
+#include <pico/unique_id.h>
 
 // local project headers
 #include "i2c_slave.h"
@@ -169,6 +159,8 @@
 #include "Logger.h"
 #include "PWMManager.h"
 #include "PWMWorker.h"
+#include "WorkerUSB.h"
+#include "../USBProtocol/WorkerVendorIfcProtocol.h"
 
 // ----------------------------------------------------------------------------
 //
@@ -535,15 +527,118 @@ static void InitRegs()
     i2cReg[REG_CTRL0] = 0;
 }
 
+// Store the I2C address using the existing reserved flash sector/signature.
+static void WriteI2CAddressToFlash(void *context)
+{
+    constexpr uint32_t FLASH_OFFSET = 2 * 1024 * 1024 - 4096;
+    uint8_t address = *static_cast<uint8_t*>(context);
+    uint8_t page[256];
+    memset(page, 0xFF, sizeof(page));
+    snprintf(reinterpret_cast<char*>(page), sizeof(page),
+        "PinscapePicoPWMWorker I2C Addr [%02X] \032", address);
+    flash_range_erase(FLASH_OFFSET, 4096);
+    flash_range_program(FLASH_OFFSET, page, sizeof(page));
+}
+
+static bool SaveI2CAddress(uint8_t address)
+{
+    constexpr uint32_t FLASH_BASE = 0x10000000;
+    constexpr uint32_t FLASH_OFFSET = 2 * 1024 * 1024 - 4096;
+    constexpr size_t SIGNATURE_LEN = sizeof("PinscapePicoPWMWorker I2C Addr [") - 1;
+    if (flash_safe_execute(&WriteI2CAddressToFlash, &address, 1000) != PICO_OK)
+        return false;
+
+    const char *stored = reinterpret_cast<const char*>(FLASH_BASE + FLASH_OFFSET);
+    return strncmp(stored, "PinscapePicoPWMWorker I2C Addr [", SIGNATURE_LEN) == 0
+        && stored[SIGNATURE_LEN] == "0123456789ABCDEF"[address >> 4]
+        && stored[SIGNATURE_LEN + 1] == "0123456789ABCDEF"[address & 0x0F];
+}
+
+static void WorkerVendorTask(PWMWorkerUSB &usb, uint8_t &i2cAddr)
+{
+    usb.Task();
+
+    PinscapePico::WorkerVendor::Request req;
+    if (!usb.ReadRequest(&req, sizeof(req)))
+        return;
+
+    PinscapePico::WorkerVendor::Response rsp{};
+    rsp.token = req.token;
+    rsp.status = PinscapePico::WorkerVendor::STATUS_OK;
+
+    switch (req.command)
+    {
+    case PinscapePico::WorkerVendor::CMD_PING:
+        break;
+    case PinscapePico::WorkerVendor::CMD_QUERY_ID:
+    {
+        pico_unique_board_id_t id;
+        pico_get_unique_board_id(&id);
+        uint64_t hwid = 0;
+        for (int i = 0; i < PICO_UNIQUE_BOARD_ID_SIZE_BYTES; ++i)
+            hwid = (hwid << 8) | id.id[i];
+        rsp.arg0 = static_cast<uint32_t>(hwid);
+        rsp.arg1 = static_cast<uint32_t>(hwid >> 32);
+        break;
+    }
+    case PinscapePico::WorkerVendor::CMD_QUERY_ADDRESS:
+        rsp.arg0 = i2cAddr;
+        break;
+    case PinscapePico::WorkerVendor::CMD_SET_ADDRESS:
+        if (req.arg0 < 0x08 || req.arg0 > 0x77 || !SaveI2CAddress(static_cast<uint8_t>(req.arg0)))
+            rsp.status = PinscapePico::WorkerVendor::STATUS_INVALID;
+        else
+        {
+            i2c_slave_deinit(I2C_UNIT);
+            i2cAddr = static_cast<uint8_t>(req.arg0);
+            i2c_slave_init(I2C_UNIT, i2cAddr, &I2CService);
+            rsp.arg0 = i2cAddr;
+        }
+        break;
+    case PinscapePico::WorkerVendor::CMD_SET_PWM:
+        if (req.arg0 >= 24 || req.arg1 > 100)
+            rsp.status = PinscapePico::WorkerVendor::STATUS_INVALID;
+        else
+        {
+            IRQDisabler lock;
+            i2cReg[REG_LED0 + req.arg0] = static_cast<uint8_t>((req.arg1 * 255 + 50) / 100);
+            i2cReg[REG_CTRL0] |= CTRL0_ENABLE_OUTPUTS;
+        }
+        break;
+    case PinscapePico::WorkerVendor::CMD_SET_ALL:
+    {
+        IRQDisabler lock;
+        bool on = req.arg0 != 0;
+        memset(&i2cReg[REG_LED0], on ? 0xFF : 0x00, 24);
+        if (on)
+            i2cReg[REG_CTRL0] |= CTRL0_ENABLE_OUTPUTS;
+        else
+            i2cReg[REG_CTRL0] &= static_cast<uint8_t>(~CTRL0_ENABLE_OUTPUTS);
+        break;
+    }
+    default:
+        rsp.status = PinscapePico::WorkerVendor::STATUS_INVALID;
+        break;
+    }
+
+    // Wait briefly if needed until TinyUSB's HID IN endpoint is ready, feeding the watchdog
+    for (int i = 0; i < 100 && !usb.SendResponse(&rsp, sizeof(rsp)); ++i)
+    {
+        usb.Task();
+        watchdog_update();
+        sleep_us(100);
+    }
+}
+
 // ----------------------------------------------------------------------------
 //
 // Main entrypoint
 //
 int main()
 {
-    // enable USB logging, if desired
-    IF_USB_LOGGING(stdio_usb_init());
-    
+    PWMWorkerUSB workerUSB;
+    workerUSB.Init();
+
     // Enable the hardware watchdog, so that we reboot the CPU if we
     // ever stall.  Set a relatively long timeout during initialization.
     watchdog_enable(1000, true);
@@ -629,12 +724,12 @@ int main()
     static const uint8_t DEFAULT_I2C_ADDR = 0x30;
     uint8_t i2cAddr = DEFAULT_I2C_ADDR;
     const uint32_t TOP_OF_FLASH = 0x10000000 + 2*1024*1024;
-    const uint32_t FLASH_SECTOR_SIZE = 4096;
+    const uint32_t PWM_WORKER_FLASH_SECTOR_BYTES = 4096;
     const char addrSignature[] = "PinscapePicoPWMWorker I2C Addr [";
     const char addrSignatureSuffix[] = "] \032";
     const size_t addrSignatureLen = sizeof(addrSignature) - 1;
     const size_t addrSignatureSuffixLen = sizeof(addrSignatureSuffix) - 1;
-    const char *addrDataBlock = reinterpret_cast<const char*>(TOP_OF_FLASH - FLASH_SECTOR_SIZE);
+    const char *addrDataBlock = reinterpret_cast<const char*>(TOP_OF_FLASH - PWM_WORKER_FLASH_SECTOR_BYTES);
     if (memcmp(addrDataBlock, addrSignature, addrSignatureLen) == 0
         && memcmp(addrDataBlock + addrSignatureLen + 2, addrSignatureSuffix, addrSignatureSuffixLen) == 0)
     {
@@ -702,6 +797,8 @@ int main()
     // Main loop
     for (;;)
     {
+        WorkerVendorTask(workerUSB, i2cAddr);
+
         // let the watchdog know we're running
         watchdog_update();
 

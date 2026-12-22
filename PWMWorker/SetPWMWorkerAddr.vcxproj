@@ -129,6 +129,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\WinAPI\RP2BootLoaderInterface.cpp" />
+    <ClCompile Include="..\WinAPI\WorkerVendorInterface.cpp" />
     <ClCompile Include="SetPWMWorkerAddr.cpp" />
   </ItemGroup>
   <ItemGroup>

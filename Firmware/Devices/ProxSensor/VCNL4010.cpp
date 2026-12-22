@@ -264,9 +264,25 @@ bool VCNL4010::Read(uint16_t &proxCount, uint64_t &timestamp)
     proxCount = lastProxCount;
     timestamp = tLastSample;
 
-    // consume the reading
-    bool ret = isSampleReady;
-    isSampleReady = false;
+    // Consume the reading.  This must be atomic, because we're doing a
+    // test-and-set operation on isSampleReady.  If a new sample arrived
+    // between the test and set, and the pair weren't atomic, we'd miss
+    // the new sample: we'd see 'false' on the test, the IRQ could come
+    // in and set the flag, and then we'd clear the newly set flag
+    // without testing it again, effectively consuming two samples with
+    // this single call.  (This doesn't prevent a sample from being lost
+    // because we didn't pick it up fast enough, but that's unlikely,
+    // because the native sensor sampling interval is quite a lot longer
+    // than our typical main loop time.  The only way we're likely to
+    // fall behind is when main loop gets blocked for an extended period
+    // doing some kind of configuration task; in that case, it's fine to
+    // drop samples because we're not in "pinball mode" during those
+    // sorts of operations, so plunger readings aren't important.)
+    {
+        IRQDisabler irqd;
+        bool ret = isSampleReady;
+        isSampleReady = false;
+    }
 
     // return the new/old status
     return ret;

@@ -1162,12 +1162,13 @@ functions that it lacks, but for good reasons, as explained below.
 
 ### No support for smart light strips
 
-The one big virtual pin cab feature that these boards don't support is
-"smart" light strips, with individually addressable LEDs, such as
-WS2812B strips.  You still need a separate controller for that.
-Pinscape Pico itself doesn't have any smart light strip support at
-the software level, so it didn't make any sense to include such
-a thing on these boards.
+The one big virtual pin cab feature missing from these boards is
+support for WS2812 smart light strip (the type with individually
+addressable LEDs).  At the time I designed these boards, that wasn't
+part of the Pinscape firmware, so I didn't make any provision for it
+in the boards.  Since that time, however, the firmware did add WS2812
+support, so I might revise the boards in the future to add a set of
+WS2812 ports.
 
 
 ### What happened to the "Chime" boards from the old KL25Z set?

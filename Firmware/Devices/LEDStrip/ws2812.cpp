@@ -47,15 +47,18 @@ std::vector<std::unique_ptr<WS2812>> WS2812::strips;
 //
 void WS2812::Configure(JSONParser &json)
 {
-    // Parallel GPIO port list.  This is indexed by GPIO number, with
-    // each entry set to the configuration index of the element assigned
-    // to this port and configured in parallel mode.  -1 means that the
-    // GPIO isn't used for a parallel-mode output.  
-    int parallelPorts[32]{
+    // Parallel GPIO port list.  This is indexed by GPIO number, with each entry
+    // set to the configuration index of the element assigned to this port and
+    // configured in parallel mode.  -1 means that the GPIO isn't used for a
+    // parallel-mode output.  We intentionally have more array elements than
+    // actual GPIO ports on the Pico, so that our scan for runs of ports will
+    // always find the end of the last run before reaching the end of the array.
+    int parallelPorts[33]{
         -1, -1, -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1, -1, -1, -1, -1,
-        -1, -1, -1, -1, -1, -1, -1, -1
+        -1, -1, -1, -1, -1, -1, -1, -1,
+        -1
     };
     int nParallel = 0;
 
@@ -141,14 +144,21 @@ void WS2812::Configure(JSONParser &json)
     {
         // Find parallel groups.
         //
-        // We traverse the parallel port list in GPIO order, appending
-        // elements to groupPorts as we go, so groupPorts will naturally
-        // be arranged in GPIO order, as required for the WS2812Parallel
-        // constructor.
+        // We traverse the parallel port list in GPIO order, appending elements
+        // to groupPorts as we go, so groupPorts will naturally be arranged in
+        // GPIO order, as required for the WS2812Parallel constructor.
+        //
+        // The parallelPorts array is intentionally sized so that the last
+        // element is beyond the last GPIO.  This guarantees that we'll go past
+        // the end of the parallel group while still in the loop, since the loop
+        // will traverse the final array element, but that element cannot be
+        // part of a parallel group.  This lets us do just one test for exiting
+        // a group, inside the loop, without the need to test to see if we
+        // still have an unfinished group after the loop terminates.
         int gpFirst = -1, gpLast = -1;
         std::list<WS2812*> groupPorts;
         bool inGroup = false;
-        for (int gp = 0 ; gp < 32 ; ++gp)
+        for (int gp = 0 ; gp < static_cast<int>(_countof(parallelPorts)) ; ++gp)
         {
             if (!inGroup)
             {
@@ -205,7 +215,7 @@ void WS2812::Configure(JSONParser &json)
                 }
                 else
                 {
-                    // still in the group - add the gruop port
+                    // still in the group - add the group port
                     groupPorts.emplace_back(strips[parallelPorts[gp]].get());
                 }
             }
@@ -1390,38 +1400,74 @@ void __attribute__((optimize("O3"))) __not_in_flash_func(WS2812Parallel::Transla
     // check for a translation in progrss
     if (xlat.whichBuffer >= 0)
     {
-        // mark the start time of this pass, for statistics collection
+        // Mark the start time of this pass, for statistics collection.  The
+        // goal is to complete each pass (i.e., each call to this method) in a
+        // very short time so that we don't block the second-core task thread
+        // for long enough to cause latency in its other work.  However, each
+        // call should do enough work that we complete our job of translating
+        // the entire DMA buffer under construction in less time that it takes
+        // to transmit the last buffer out of the PIO, so that a new buffer is
+        // ready by the time the current DMA finishes.  20us per pass seems to
+        // be a good balance point.
         uint64_t t0 = time_us_64();
 
-        // Loop over source rows.  Each row consists of like color components
-        // for the current LED of each LED strip.  The number of columsn is
-        // always a multiple of 8, since our core transposition algorithm works
-        // in units of 8 bytes.
+        // Our whole job here is to extract bit planes from the parallel LED
+        // strips, to feed into the parallel-mode WS2812 PIO program.  The PIO
+        // program takes input in the form of 32-bit DWORDs.  Each PIO DWORD
+        // input contains all of the LED bits across the whole set of strips for
+        // one WS2812 transmit cycle, arranged in the DWORD in order of the
+        // underlying GPIO pins, with the lowest-numbered GPIO pin at the least
+        // significant bit of the DWORD.  In other words, we have to feed the
+        // data into the PIO in the form of "bit planes".  The WS2812 protocol
+        // sends data most significant bit first, so for each row of LEDs, we
+        // have to extra the high bit of each Green channel and pack all of
+        // those high bits into the first DWORD in the DMA buffer, then we
+        // extract bit 6 of each Green channel and stuff these into the second
+        // DWORD of the DMA buffer, and so on, repeating for red and blue
+        // channels.
         //
-        // The transposition algorithm takes about 1us per iteration.  Limit the
-        // loop to about 15 transpositions, so that we don't block here for more
-        // than about 15us.  This allows us to transform 15 rows on each call,
-        // or 5 LEDs worth in a typical setup with up to 8 parallel strips.
-        // That lets us comfortably finish a full translation pass in less time
-        // than the DMA transmission takes, so we'll have the next DMA buffer
-        // ready by the time the last DMA transmission ended.  A fully loaded
-        // second-core loop runs in abouty 60us on average, and the DMA send
-        // takes 30us per LED on the longest strip, so we get called about once
-        // for every two LEDs in the DMA transmission.  To keep up, then, we
-        // only have to transform two LEDs worth of data on every call.  Doing a
-        // few more ensrues that we stay well ahead.  We don't want to do too
-        // many at a time, though, because the more we do, the longer we block
-        // the second-core loop, so we just want to pick a level that keeps us
+        // This bit rearrangement into bit planes is equivalent to a matrix
+        // transposition, if we think of each input byte as a row in a matrix
+        // where each position is a single bit.  If we stack 8 consecutive
+        // inputs this way, we get a square 8x8 bit matrix, and transposing this
+        // produces a new 8x8 matrix with the input rows forming the output
+        // columns, which is equivalent to separateion into bit planes.  There
+        // are several well-known algorithms for bit matrix transposition, but
+        // there's one for that optimizes especially well on RP2040 ARM
+        // architecture, known as "SIMD within a register", a/k/a SWAR.
+        // 
+        // The outer loop works through source rows.  We complete one entire row
+        // on each loop pass.  Each row consists of like color components for
+        // the same LED position of each LED strip: all of the green components
+        // for LED #0 on each strip, all of the red for LED #22, etc.
+        //
+        // We limit the loop to about 16 transpositions, so that we don't block
+        // here for more than about 16us (each iteration of the transposition
+        // algorithm takes about 1us on RP2040).  This is important beacuse the
+        // second-core task thread also manages button inputs, which require
+        // extremely low latency, and thus extremely short overall loop times.
+        // The chosen limit allows us to process 16 8-byte blocks on each call,
+        // or about 5 LEDs worth of data, given a typical setup with 8 or fewer
+        // parallel strips.  That lets us comfortably finish a full translation
+        // pass in less time than the DMA transmission takes, which is our goal,
+        // so that we'll have the next DMA buffer ready by the time the last DMA
+        // transmission ended.  A fully loaded second-core loop runs in abouty
+        // 60us on average, and the DMA send takes 30us per LED (based on the
+        // longest strip in our collection), so we get called about once for
+        // every two LEDs in the DMA transmission.  To keep up, then, we only
+        // have to transform two LEDs worth of data on every call.  Doing a few
+        // more ensrues that we stay well ahead.  We don't want to do too many
+        // at a time, though, because the more we do, the longer we block the
+        // second-core loop, so we just want to pick a level that keeps us
         // reliably ahead without working unnecessarily far ahead.
-        //
-        // The transposition limit ensures that we don't block the secondary
-        // core task thread for very long, which is where we run.  This thread
-        // also manages the button inputs, so it's critical that we don't block
-        // it for long.  
         const uint32_t *src = sharedLevelArray.get() + (xlat.row * nCols / sizeof(uint32_t));
         for (int nTransposes = 0 ; xlat.row < nRows && nTransposes < 16 ; ++xlat.row)
         {
-            // loop over 8-column groups
+            // Loop over 8-column groups.  The number of columns is always a
+            // multiple of 8 - we add extra columns at initialization if
+            // necessary to make sure of that.  This constraint speeds up
+            // the core algorithm by giving it fixed-size input, with no
+            // need for special cases for different sizes.
             uint8_t *dstStripe = reinterpret_cast<uint8_t*>(xlat.dst);
             for (int col = 0 ; col < nCols ; col += 8, dstStripe++, ++nTransposes)
             {
@@ -1437,8 +1483,9 @@ void __attribute__((optimize("O3"))) __not_in_flash_func(WS2812Parallel::Transla
                 spin_unlock(spinLock, irqStatus);
                 
                 //
-                // 8x8 bit matrix transposition, using "SIMD within a register"
-                // technique
+                // 8x8 bit matrix transposition, using the "SIMD within a
+                // register" algorithm.  This algorithm optimizes well on the
+                // RP2040 ARM architecture.
                 //
                 
                 // Stage 1: Swap 4x4 bit blocks
@@ -1468,6 +1515,14 @@ void __attribute__((optimize("O3"))) __not_in_flash_func(WS2812Parallel::Transla
                 // The PIO input takes the bit planes in the same order as the WS2812
                 // protocol, MSB to LSB.  The DMA input is in 32-bit DWORDs, so place
                 // the bit-plane bytes into the DMA buffer at staggered 4-byte offsets.
+                // If we have additional 8-column groups, each additional pass through
+                // this step will deposit them into the next higher-order byte of each
+                // DWORD, since dstStripe will be incremented by one byte in the loop
+                // reinit.  This will compose the DMA DWORDs in the proper bit order for
+                // any number of columns from 1 to 32.  (There's no point in extending
+                // this algorithm beyond 32 bits, since it would be impossible to drive
+                // more than 32 WS2812 strips in parallel with an RP2040 anyway: each
+                // strip requires its own GPIO, and RP2040 has fewer than 32 GPIOs.)
                 dstStripe[0]  = static_cast<uint8_t>(y >> 24);
                 dstStripe[4]  = static_cast<uint8_t>(y >> 16);
                 dstStripe[8]  = static_cast<uint8_t>(y >> 8);

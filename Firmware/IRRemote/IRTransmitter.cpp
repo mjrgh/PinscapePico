@@ -106,20 +106,21 @@ void IRTransmitter::Configure(JSONParser &json)
             // Configure the GPIO for high drive strength and fast slew.
             // The GPIO is meant to be used as the input to a transistor
             // switch that drives a high-current IRED, typically aiming
-            // for around 1000 mA IRED drive current.  If it's an BJT,
-            // it will require a relatively high base current to drive
-            // the collector current that high, so we want to give it as
+            // for around 1000 mA IRED drive current.  If it's a BJT, it
+            // will require a relatively high base current to drive the
+            // collector current that high, so we want to give it as
             // much current as we can.  If it's a MOSFET, the relatively
             // high carrier signal rate (around 38 kHz) will require
             // high instantaneous current to charge and discharge the
             // MOSFET gate quickly enough to maintain a clean square
-            // wave at the drain.  So in either case, the IRED driver
-            // will benefit from a high-current drive.  This also means
-            // that we expect a substantial load on the GPIO, so we
-            // don't need the Pico's slew-rate limiter, which is meant
-            // mainly to reduce EMI noise generation with light loads.
-            // We *want* the output to maintain sharp square-wave edges
-            // so that they pass through to the IR signal.
+            // wave at the drain.  So in either case, it's best to
+            // provide as much current as we safely can.  This also
+            // means that we expect a substantial load on the GPIO, so
+            // we don't need the Pico's slew-rate limiter, which is
+            // meant mainly to reduce EMI noise generation with light
+            // loads.  We *want* the output to maintain sharp
+            // square-wave edges so that they pass through to the IR
+            // signal.
             gpio_set_drive_strength(gpio, GPIO_DRIVE_STRENGTH_12MA);
             gpio_set_slew_rate(gpio, GPIO_SLEW_RATE_FAST);
             

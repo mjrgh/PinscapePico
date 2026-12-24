@@ -21,6 +21,7 @@ public:
 
     // original interrupt status
     uint32_t istat;
+    
     // explicitly restore interrupts early, before exiting the scope
     void Restore() { restore_interrupts(istat); }
 };

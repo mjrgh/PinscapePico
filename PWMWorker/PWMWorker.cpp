@@ -125,18 +125,6 @@
 // value and thus never trigger the timer.
 //
 
-// Define as non-zero if USB logging is desired.  This will initialize
-// stdio on the USB connection, with the startup connection delay
-// defined in CMakeLists.txt to ensure that a terminal is attached
-// before we start generating any messages.
-#define ENABLE_USB_LOGGING  0
-#if ENABLE_USB_LOGGING
-#define IF_USB_LOGGING(x) x
-#else
-#define IF_USB_LOGGING(x)
-#endif
-
-
 // standard library headers
 #include <stdio.h>
 #include <stdint.h>
@@ -146,6 +134,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <list>
+#include <initializer_list>
 
 // Pico SDK headers
 #include <pico/stdlib.h>
@@ -160,6 +149,8 @@
 #include <hardware/timer.h>
 #include <hardware/watchdog.h>
 #include <hardware/sync.h>
+#include <hardware/flash.h>
+#include <pico/unique_id.h>
 
 // local project headers
 #include "i2c_slave.h"
@@ -169,6 +160,8 @@
 #include "Logger.h"
 #include "PWMManager.h"
 #include "PWMWorker.h"
+#include "WorkerUSB.h"
+#include "../USBProtocol/PWMWorkerControlProtocol.h"
 
 // ----------------------------------------------------------------------------
 //
@@ -180,6 +173,14 @@ const uint64_t END_OF_TIME = ~0ULL;
 
 // default PWM frequency (Hz)
 static const uint16_t DEFAULT_PWM_FREQ = 20000;
+
+// Firmware version number - major, minor, patch
+static const uint8_t FIRMWARE_VERSION[3]{ 1, 1, 0 };
+
+// Boot Loader mode timeout.  We set this to a short time in the future if
+// the USB host requests a reboot into boot loader mode.
+uint64_t bootLoaderModeTimeout = END_OF_TIME;
+
 
 // ----------------------------------------------------------------------------
 //
@@ -211,6 +212,10 @@ static uint8_t gpioMap[24]{
 // the master drives the clock signal.
 //
 
+// I2C address
+static const uint8_t DEFAULT_I2C_ADDR = 0x30;
+uint8_t i2cAddr = DEFAULT_I2C_ADDR;
+
 // I2C registers
 static uint8_t i2cReg[255];
 
@@ -231,7 +236,7 @@ const int REG_SWRESET = 0xDD;    // software reset
 
 // Identification register values
 const uint8_t WHOAMI_ID = 0x24;   // arbitrary value to sanity-check the device type
-const uint8_t VERSION_ID = 0x01;  // software version; increment when making I2C interface changes
+const uint8_t REGISTER_MODEL_VERSION = 0x01;  // register model version; increment when making I2C interface changes
 
 // Software Reset codes
 const uint8_t SWRESET_START = 0x11;  // write to SWRESET register to start a reset sequence
@@ -503,7 +508,7 @@ static void InitRegs()
 {
     // WHO AM I
     i2cReg[REG_WHOAMI] = WHOAMI_ID;
-    i2cReg[REG_VERSION] = VERSION_ID;
+    i2cReg[REG_VERSION] = REGISTER_MODEL_VERSION;
 
     // PWM frequency
     SetReg16(REG_FREQL, DEFAULT_PWM_FREQ);
@@ -535,15 +540,333 @@ static void InitRegs()
     i2cReg[REG_CTRL0] = 0;
 }
 
+// -----------------------------------------------------------------------------
+//
+// I2C flash persistence
+//
+
+// Flash size and location parameters.  We use fixed locations (rather
+// than relying on SDK constants) so that we use the same value for all
+// board variations.  This allows us to program the flash from the host
+// side at a fixed address from Boot Loader mode, without having to know
+// the details of the board type (which is not possible from boot loader
+// mode).
+//
+// The tradeoff of using fixed locations is that we don't take advantage
+// of larger flash sizes on some boards, but there's no real benefit in
+// doing so, since this program is relatively small and static, and
+// doesn't itself use any flash memory other than the I2C persistence
+// record (which is fixed-size and small).
+constexpr const uint32_t FLASH_SIZE = 2*1024*1024;
+constexpr const uint32_t FLASH_BASE = 0x10000000;
+constexpr const uint32_t TOP_OF_FLASH = FLASH_BASE + FLASH_SIZE;
+constexpr const uint32_t FLASH_I2C_SIGNATURE_OFFSET = FLASH_SIZE - FLASH_SECTOR_SIZE;
+
+const char addrSignature[] = "PinscapePicoPWMWorker I2C Addr [";
+const char addrSignatureSuffix[] = "] \032";
+const size_t addrSignatureLen = sizeof(addrSignature) - 1;
+const size_t addrSignatureSuffixLen = sizeof(addrSignatureSuffix) - 1;
+
+// Store the I2C address using the existing reserved flash sector/signature.
+static void __not_in_flash_func(WriteI2CAddressToFlash)(void *context)
+{
+    uint8_t address = *static_cast<uint8_t*>(context);
+    uint8_t page[256];
+    memset(page, 0xFF, sizeof(page));
+    snprintf(reinterpret_cast<char*>(page), sizeof(page),
+             "PinscapePicoPWMWorker I2C Addr [%02X] \032", address);
+
+    flash_range_erase(FLASH_I2C_SIGNATURE_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(FLASH_I2C_SIGNATURE_OFFSET, page, sizeof(page));
+}
+
+static bool SaveI2CAddress(uint8_t address)
+{
+    constexpr uint32_t FLASH_BASE = 0x10000000;
+    constexpr size_t SIGNATURE_LEN = sizeof("PinscapePicoPWMWorker I2C Addr [") - 1;
+    if (flash_safe_execute(&WriteI2CAddressToFlash, &address, 1000) != PICO_OK)
+        return false;
+
+    const char *stored = reinterpret_cast<const char*>(FLASH_BASE + FLASH_I2C_SIGNATURE_OFFSET);
+    return strncmp(stored, "PinscapePicoPWMWorker I2C Addr [", SIGNATURE_LEN) == 0
+        && stored[SIGNATURE_LEN] == "0123456789ABCDEF"[address >> 4]
+        && stored[SIGNATURE_LEN + 1] == "0123456789ABCDEF"[address & 0x0F];
+}
+
+
+// -----------------------------------------------------------------------------
+//
+// USB HID interface
+// 
+
+// USB Reply/report queue.  When we process a request, we queue a reply
+// here, and send them as the host polls for them.  This ia a
+// circular queue; on overflow, we overwrite the oldest element.
+struct USBReplyQueue
+{
+    // queue element - this can contain a command reply or an unsolicited report
+    struct Ele
+    {
+        uint8_t data[64];
+    };
+
+    // Add a new element
+    Ele *Add()
+    {
+        // get the element at the write pointer
+        Ele *ele = &queue[PostInc(write)];
+
+        // if we bumped into the read pointer, discard the oldest element
+        if (write == read)
+            PostInc(read);
+
+        // return the elemen
+        return ele;
+    }
+
+    // Is there anything in the queue?
+    bool IsReady() const { return write != read; }
+
+    // Peek at the next element
+    Ele *Peek()
+    {
+        return write == read ? nullptr : &queue[read];
+    }
+
+    // Pull the next element
+    Ele *Pull()
+    {
+        // if it's empty, there's nothing to return
+        if (write == read)
+            return nullptr;
+
+        // return the item at the read pointer, and increment read
+        return &queue[PostInc(read)];
+    }
+
+    // post-increment a queue pointer
+    int PostInc(int &idx)
+    {
+        // remember the old value (this is a "post" inc)
+        int ret = idx;
+
+        // increment and wrap
+        if (++idx == QUEUE_SIZE)
+            idx = 0;
+
+        // return the old value
+        return ret;
+    }
+
+    // queue
+    static const int QUEUE_SIZE = 32;
+    Ele queue[QUEUE_SIZE];
+
+    // read/write pointers
+    int read = 0;
+    int write = 0;
+};
+static USBReplyQueue usbReplyQueue;
+
+// timestamp of last incoming request
+static uint64_t usbRecentActivityTimeout = 0;
+
+// process an incoming request
+void PWMWorkerUSB::OnHidSetReport(uint8_t const *req, uint16_t reqLen)
+{
+    // ignore wrong-sized packets
+    if (reqLen != 64)
+        return;
+
+    // Update the "recent activity timeout".  This allows sending debug log
+    // information for an interval after a request is received.  Receipt of
+    // a request demonstrates that the client is connected, so it helps us
+    // avoid losing debug logging immediately after startup, before the
+    // client has had a chance to re-establish the connection.
+    usbRecentActivityTimeout = time_us_64() + 10000000;
+
+    // queue a reply
+    uint8_t *reply = usbReplyQueue.Add()->data;
+
+    // copy the request type code and token to the reply (BYTE, UINT32)
+    memcpy(reply, req, 5);
+
+    // presumptively set the status to OK
+    uint8_t *pStatus = &reply[5];
+    *pStatus = PinscapePico::PWMWorkerReply::STATUS_OK;
+
+    // get the request arguments
+    const uint8_t *args = &req[5];
+
+    // process the request according to the command code
+    uint8_t *data = &reply[6];
+    switch (req[0])
+    {
+    case PinscapePico::PWMWorkerRequest::REQ_PING:
+        // Ping - this just sends the reply we queue, so no additional action is needed
+        break;
+
+    case PinscapePico::PWMWorkerRequest::REQ_QUERY_ID:
+        // ID query
+        {
+            // populate the I2C address
+            *data++ = i2cAddr;
+
+            // populate the I2C register model version number
+            *data++ = REGISTER_MODEL_VERSION;
+
+            // populate the firmware version number
+            *data++ = FIRMWARE_VERSION[0];
+            *data++ = FIRMWARE_VERSION[1];
+            *data++ = FIRMWARE_VERSION[2];
+
+            // populate the Pico's unique hardware ID (8 bytes)
+            pico_unique_board_id_t hwid;
+            pico_get_unique_board_id(&hwid);
+            for (int i = 0 ; i < 8 ; ++i)
+                *data++ = hwid.id[i];
+        }
+        break;
+
+    case PinscapePico::PWMWorkerRequest::REQ_SET_I2C_ADDRESS:
+        // Set the I2C address
+
+        // validate the new address
+        if (auto newAddr = args[0]; newAddr < 0x08 && newAddr > 0x77)
+        {
+            // invalid address
+            *pStatus = PinscapePico::PWMWorkerReply::STATUS_BAD_PARAMS;
+        }
+        else if (!SaveI2CAddress(newAddr))
+        {
+            // flash update failed
+            *pStatus = PinscapePico::PWMWorkerReply::STATUS_FAILED;
+        }
+        else
+        {
+            // Success - the address was updated in the flash configuration
+            // data.  To put this into effect for any ongoing I2C bus access,
+            // we have to reinitialize the I2C slave module.
+            i2c_slave_deinit(I2C_UNIT);
+            i2cAddr = static_cast<uint8_t>(newAddr);
+            i2c_slave_init(I2C_UNIT, i2cAddr, &I2CService);
+        }
+        break;
+
+    case PinscapePico::PWMWorkerRequest::REQ_ENABLE_OUTPUTS:
+        // enable/disable output ports
+        {
+            // enable outputs; disable IRQs for read-modify-write operation
+            IRQDisabler irqd;
+
+            // set/clear the ENABLE OUTPUTS bit in control register 0
+            if (args[0] == 0)
+                i2cReg[REG_CTRL0] &= ~CTRL0_ENABLE_OUTPUTS;
+            else if (args[0] == 1)
+                i2cReg[REG_CTRL0] |= CTRL0_ENABLE_OUTPUTS;
+            else
+                *pStatus = PinscapePico::PWMWorkerReply::STATUS_BAD_PARAMS;
+        }
+        break;
+
+    case PinscapePico::PWMWorkerRequest::REQ_SET_PWM:
+        // Set PWM level on a single port
+        if (auto port = args[0], level = args[1]; port < 24)
+            i2cReg[REG_LED0 + port] = level;
+        else
+            *pStatus = PinscapePico::PWMWorkerReply::STATUS_BAD_PARAMS;
+        break;
+
+    case PinscapePico::PWMWorkerRequest::REQ_SET_ALL_PWM:
+        // Set PWM level on all ports
+        memset(&i2cReg[REG_LED0], args[0], 24);
+        break;
+
+    case PinscapePico::PWMWorkerRequest::REQ_BOOT_LOADER_MODE:
+        // Set the Boot Loader flag, for a delayed reboot.  (Don't reboot
+        // immediately, since that would prevent the reply from making
+        // it back to the caller.)
+        bootLoaderModeTimeout = time_us_64() + 250000;
+        break;
+
+    default:
+        // invalid command
+        *pStatus = PinscapePico::PWMWorkerReply::STATUS_BAD_CMD;
+        break;
+    }
+
+    // zero argument bytes after the last one we filled
+    if (data < &reply[64])
+        memset(data, 0, &reply[64] - data);
+}
+
+// USB task
+static void USBTask(PWMWorkerUSB &usb, uint8_t &i2cAddr)
+{
+    // run TinyUSB system tasks
+    usb.Task();
+
+    // if the HID interface is ready for an IN report, send from our queues
+    if (usb.IsSendReady())
+    {
+        // If we have queued responses, try sending the next one.  Otherwise,
+        // try sending data from the debug log.
+        if (usbReplyQueue.IsReady())
+        {
+            // Responses are queued - try sending the next one
+            if (usb.SendResponse(usbReplyQueue.Peek(), 64))
+            {
+                // success - discard the front element
+                usbReplyQueue.Pull();
+            }
+        }
+        else if (logBuffer.IsReady())
+        {
+            // Debug log data ready.  Only send it if we've had recent USB
+            // request activity, so that a client will see a complete history
+            // from our boot time even it doesn't connect instantly.  One of
+            // the key use cases of debug logging is to debug startup trouble.
+            if (time_us_64() < usbRecentActivityTimeout)
+            {
+                // prepare a log data status report
+                char buf[64];
+                char *p = buf;
+                *p++ = PinscapePico::PWMWorkerReport::RPT_LOG;
+
+                // sequence number - increments from 0
+                static uint16_t seq = 0;
+                *p++ = static_cast<uint8_t>(seq & 0xFF);
+                *p++ = static_cast<uint8_t>((seq >> 8) & 0xFF);
+                seq += 1;
+
+                // copy up to 61 bytes of log data
+                const size_t MAX_TXT = 61;
+                size_t n = logBuffer.Read(p, MAX_TXT);
+
+                // zero-fill the balance
+                if (n < MAX_TXT)
+                    memset(p + n, 0, MAX_TXT - n);
+
+                // Send the response.  Note that there's no way (or
+                // need) to recover text if we can't send it; we'll just
+                // drop this text.  It's debug logging, so it's not
+                // critical that it reaches the host.
+                usb.SendResponse(buf, 64);
+            }
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------
 //
 // Main entrypoint
 //
 int main()
 {
-    // enable USB logging, if desired
-    IF_USB_LOGGING(stdio_usb_init());
-    
+    // initialize USB
+    PWMWorkerUSB workerUSB;
+    workerUSB.Init();
+
     // Enable the hardware watchdog, so that we reboot the CPU if we
     // ever stall.  Set a relatively long timeout during initialization.
     watchdog_enable(1000, true);
@@ -626,15 +949,7 @@ int main()
     // data area, we'll look for a distinctive signature string.  If we find
     // the string, we'll take it to mean that an address has been programmed.
     // If not, we'll use the default address.
-    static const uint8_t DEFAULT_I2C_ADDR = 0x30;
-    uint8_t i2cAddr = DEFAULT_I2C_ADDR;
-    const uint32_t TOP_OF_FLASH = 0x10000000 + 2*1024*1024;
-    const uint32_t FLASH_SECTOR_SIZE = 4096;
-    const char addrSignature[] = "PinscapePicoPWMWorker I2C Addr [";
-    const char addrSignatureSuffix[] = "] \032";
-    const size_t addrSignatureLen = sizeof(addrSignature) - 1;
-    const size_t addrSignatureSuffixLen = sizeof(addrSignatureSuffix) - 1;
-    const char *addrDataBlock = reinterpret_cast<const char*>(TOP_OF_FLASH - FLASH_SECTOR_SIZE);
+    const char *addrDataBlock = reinterpret_cast<const char*>(FLASH_BASE + FLASH_I2C_SIGNATURE_OFFSET);
     if (memcmp(addrDataBlock, addrSignature, addrSignatureLen) == 0
         && memcmp(addrDataBlock + addrSignatureLen + 2, addrSignatureSuffix, addrSignatureSuffixLen) == 0)
     {
@@ -693,17 +1008,14 @@ int main()
     watchdog_update();
     watchdog_enable(100, true);
 
-    // SWRESET register timer.  To execute a reset, a specific sequence
-    // of bytes must be written to SWRESET within a timeout.  This is
-    // to ensure that accidental or random writes don't trigger a reset.
-    uint64_t swresetTimeout = END_OF_TIME;
-    uint8_t swresetState = 0x00;
-
     // Main loop
     for (;;)
     {
-        // let the watchdog know we're running
+        // let the watchdog know we're still running
         watchdog_update();
+
+        // run USB periodic tasks
+        USBTask(workerUSB, i2cAddr);
 
         // set the blink pattern: "heartbeat" by default, "busy" if an I2C write is in progress
         picoLED.SetBlinkPattern(
@@ -735,6 +1047,14 @@ int main()
                 reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 0);
                 while (true) { }
             }
+        }
+
+        // check for a USB-initiated reboot
+        if (now > bootLoaderModeTimeout)
+        {
+            // reset to Boot Loader mode requested
+            reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 0);
+            while (true) { }
         }
 
         // check for a register reset
